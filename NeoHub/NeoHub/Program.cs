@@ -76,6 +76,8 @@ namespace NeoHub
             builder.Services.AddSingleton<ISessionMonitor, SessionMonitor>();
             builder.Services.AddSingleton<IConnectionSettingsProvider, ConnectionSettingsProvider>();
             builder.Services.AddSingleton<PartitionConditionsService>();
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton<PartitionArmingService>();
             builder.Services.AddHostedService<PartitionTroubleRefreshService>();
 
             // FAP commands (experimental, off unless enabled in the settings): one source for the TLink gate,

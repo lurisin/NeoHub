@@ -46,9 +46,9 @@ internal sealed class ConditionsScenario : IAsyncDisposable
     public int Rereads => Volatile.Read(ref _rereads);
 
     /// <summary>A session with these partitions (disarmed, ready), trouble refresh interval as given (0 = off).</summary>
-    public static async Task<ConditionsScenario> StartAsync(int interval = 60, int partitions = 2)
+    public static async Task<ConditionsScenario> StartAsync(int interval = 60, int partitions = 2, TimeProvider? time = null)
     {
-        var host = await TestHost.StartAsync(interval);
+        var host = await TestHost.StartAsync(interval, time: time);
         for (byte p = 1; p <= partitions; p++)
             host.State.UpdatePartition(Id, new PartitionState { PartitionNumber = p, Status = PartitionStatus.Disarmed, IsReady = true });
         var scenario = new ConditionsScenario(host);
@@ -102,9 +102,63 @@ internal sealed class ConditionsScenario : IAsyncDisposable
         Mediator.Publish(new SessionNotification<PartitionAlarmMemoryNotification>(
             Id, new PartitionAlarmMemoryNotification { Payload = Hex(payload) }, DateTime.UtcNow));
 
-    public Task ArmDisarm(byte partition, DSC.TLink.ITv2.Enumerations.ArmingMode mode) =>
+    public Task ArmDisarm(byte partition, DSC.TLink.ITv2.Enumerations.ArmingMode mode,
+        NotificationArmDisarm.ArmDisarmMethod method = NotificationArmDisarm.ArmDisarmMethod.AccessCode, int user = 1) =>
         Mediator.Publish(new SessionNotification<NotificationArmDisarm>(
-            Id, new NotificationArmDisarm { Partition = partition, ArmMode = mode, UserId = 1 }, DateTime.UtcNow));
+            Id, new NotificationArmDisarm { Partition = partition, ArmMode = mode, Method = method, UserId = user }, DateTime.UtcNow));
+
+    public Task ExitDelay(byte partition, int seconds, NotificationExitDelay.ExitDelayFlags flags) =>
+        Mediator.Publish(new SessionNotification<NotificationExitDelay>(
+            Id, new NotificationExitDelay { Partition = partition, DurationInSeconds = seconds, DelayFlags = flags }, DateTime.UtcNow));
+
+    public Task EntryDelay(string payload) =>
+        Mediator.Publish(new SessionNotification<NotificationEntryDelay>(
+            Id, new NotificationEntryDelay { Payload = Hex(payload) }, DateTime.UtcNow));
+
+    public Task Ready(byte partition,
+        NotificationPartitionReadyStatus.PartitionReadyStatusEnum status = NotificationPartitionReadyStatus.PartitionReadyStatusEnum.ReadyToArm) =>
+        Mediator.Publish(new SessionNotification<NotificationPartitionReadyStatus>(
+            Id, new NotificationPartitionReadyStatus { PartitionNumber = partition, Status = status }, DateTime.UtcNow));
+
+    /// <summary>
+    /// The partition_update frames since <see cref="Mark"/>, as "p1 pending entry:10:urgent" (status, then the delay:
+    /// "none", or type:seconds with ":urgent" and ":audible" / ":silent" when told), with " siren" and " memory"
+    /// added while they are on; and starts a new step.
+    /// </summary>
+    public List<string> StatusUpdates()
+    {
+        var frames = Host.Client.FramesSince(_mark);
+        Mark();
+        return frames.Select(f => JsonDocument.Parse(f).RootElement)
+            .Where(r => r.GetProperty("type").GetString() == "partition_update")
+            .Select(r => $"p{r.GetProperty("partition_number").GetInt32()} " + StatusText(r))
+            .ToList();
+    }
+
+    /// <summary>Status, delay, siren and alarm memory of a partition object of a frame, as <see cref="StatusUpdates"/> gives them.</summary>
+    public static string StatusText(JsonElement r)
+    {
+        var type = r.GetProperty("delay_type");
+        var delay = "none";
+        if (type.ValueKind != JsonValueKind.Null)
+        {
+            var seconds = r.GetProperty("delay_seconds");
+            var audible = r.GetProperty("delay_audible");
+            delay = type.GetString() + ":" + (seconds.ValueKind == JsonValueKind.Null ? "?" : seconds.GetInt32().ToString())
+                + (r.GetProperty("delay_urgent").GetBoolean() ? ":urgent" : string.Empty)
+                + (audible.ValueKind == JsonValueKind.Null ? string.Empty : audible.GetBoolean() ? ":audible" : ":silent");
+        }
+        else
+        {
+            // Without a delay the other three say nothing.
+            Assert.Equal(JsonValueKind.Null, r.GetProperty("delay_seconds").ValueKind);
+            Assert.False(r.GetProperty("delay_urgent").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, r.GetProperty("delay_audible").ValueKind);
+        }
+        return $"{r.GetProperty("status").GetString()} {delay}"
+            + (r.GetProperty("siren").GetBoolean() ? " siren" : string.Empty)
+            + (r.GetProperty("alarm_memory").GetBoolean() ? " memory" : string.Empty);
+    }
 
     /// <summary>Siren and alarm memory of a partition, as "siren:on memory:off".</summary>
     public string SirenMemoryOf(byte partition)

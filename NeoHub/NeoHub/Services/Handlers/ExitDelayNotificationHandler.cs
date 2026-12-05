@@ -6,20 +6,24 @@ using NeoHub.Services.Models;
 namespace NeoHub.Services.Handlers
 {
     /// <summary>
-    /// Handles exit delay notifications from the panel and updates partition state.
+    /// Handles exit delay notifications from the panel and updates partition state: Arming while the delay runs
+    /// and until the panel has told the arm mode after it (<see cref="PartitionArmingService"/>).
     /// </summary>
     public class ExitDelayNotificationHandler
         : INotificationHandler<SessionNotification<NotificationExitDelay>>
     {
         private readonly IPanelStateService _service;
         private readonly ILogger<ExitDelayNotificationHandler> _logger;
+        private readonly PartitionArmingService _arming;
 
         public ExitDelayNotificationHandler(
             IPanelStateService service,
-            ILogger<ExitDelayNotificationHandler> logger)
+            ILogger<ExitDelayNotificationHandler> logger,
+            PartitionArmingService arming)
         {
             _service = service;
             _logger = logger;
+            _arming = arming;
         }
 
         public Task Handle(
@@ -36,28 +40,7 @@ namespace NeoHub.Services.Handlers
             var partition = _service.GetPartition(sessionId, (byte)msg.Partition)
                 ?? new PartitionState { PartitionNumber = (byte)msg.Partition };
 
-            if (msg.IsActive && msg.DurationInSeconds > 0)
-            {
-                // Only reset start time if this is a new delay or the duration changed
-                if (!partition.ExitDelayActive || partition.ExitDelayDurationSeconds != msg.DurationInSeconds)
-                {
-                    partition.ExitDelayStartedAt = DateTime.UtcNow;
-                    partition.ExitDelayDurationSeconds = msg.DurationInSeconds;
-                }
-
-                partition.ExitDelayActive = true;
-                partition.ExitDelayAudible = msg.AudibleDelay;
-                partition.ExitDelayUrgent = msg.IsUrgent;
-            }
-            else
-            {
-                // Delay expired or cancelled
-                partition.ExitDelayActive = false;
-                partition.ExitDelayStartedAt = null;
-                partition.ExitDelayDurationSeconds = 0;
-                partition.ExitDelayAudible = false;
-                partition.ExitDelayUrgent = false;
-            }
+            _arming.ApplyExitDelay(sessionId, partition, msg);
 
             partition.LastUpdated = notification.ReceivedAt;
 

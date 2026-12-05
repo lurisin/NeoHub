@@ -14,11 +14,47 @@ namespace NeoHub.Services.Models
     }
 
     /// <summary>
+    /// The exit or entry delay of a partition at one moment, as clients see it (<see cref="PartitionState.Delay"/>).
+    /// <see cref="Type"/> is "exit", "entry" or null (no delay runs); <see cref="Seconds"/> is the duration the panel
+    /// last reported (null without a delay, or when only a status read told of the delay); <see cref="Audible"/> is
+    /// null for the entry delay, whose notification does not tell it, and without a delay.
+    /// </summary>
+    public sealed record PartitionDelayValues(string? Type, int? Seconds, bool Urgent, bool? Audible)
+    {
+        public const string Exit = "exit";
+        public const string Entry = "entry";
+
+        public static readonly PartitionDelayValues None = new(null, null, false, null);
+    }
+
+    /// <summary>The status and the delay of a partition at one moment (<see cref="PartitionState.StatusValues"/>).</summary>
+    public sealed record PartitionStatusValues(PartitionStatus Status, PartitionDelayValues Delay)
+    {
+        public static readonly PartitionStatusValues Unknown = new(PartitionStatus.Unknown, PartitionDelayValues.None);
+    }
+
+    /// <summary>The steps of an arming sequence that <see cref="NeoHub.Services.PartitionArmingService"/> follows.</summary>
+    internal enum PartitionArmingPhase
+    {
+        /// <summary>Nothing is awaited.</summary>
+        None,
+        /// <summary>An arm notification with a mode arrived while not armed; its status waits a moment for an exit delay.</summary>
+        Held,
+        /// <summary>An arm notification without a mode arrived while not armed; an exit delay or a mode is awaited.</summary>
+        Announced,
+        /// <summary>The panel's exit delay runs.</summary>
+        ExitDelay,
+        /// <summary>The exit delay ended; the notification with the arm mode is awaited.</summary>
+        AwaitingMode,
+    }
+
+    /// <summary>
     /// State of a single partition (no longer contains zones).
     /// </summary>
     public class PartitionState
     {
         private PartitionConditionValues _conditionValues = PartitionConditionValues.None;
+        private PartitionStatusValues _statusValues = PartitionStatusValues.Unknown;
 
         public byte PartitionNumber { get; set; }
         public string? Name { get; set; }
@@ -84,7 +120,30 @@ namespace NeoHub.Services.Models
             set => Volatile.Write(ref _conditionValues, value ?? throw new ArgumentNullException(nameof(value)));
         }
 
-        public PartitionStatus Status { get; set; } = PartitionStatus.Unknown;
+        /// <summary>
+        /// The partition's status as clients see it. While the panel's exit delay runs, and until the panel has
+        /// told the arm mode after it, this is <see cref="PartitionStatus.Arming"/>; during the entry delay it is
+        /// <see cref="PartitionStatus.Pending"/>. Set by <see cref="NeoHub.Services.PartitionArmingService"/>.
+        /// </summary>
+        public PartitionStatus Status
+        {
+            get => StatusValues.Status;
+            set => StatusValues = StatusValues with { Status = value };
+        }
+
+        /// <summary>The exit or entry delay that is running, as clients see it (<see cref="PartitionDelayValues.None"/> otherwise).</summary>
+        public PartitionDelayValues Delay => StatusValues.Delay;
+
+        /// <summary>
+        /// <see cref="Status"/> and <see cref="Delay"/> as one value, replaced in one assignment, so code that reports
+        /// both on another thread than the one that changes them reads this once and never mixes two moments.
+        /// </summary>
+        public PartitionStatusValues StatusValues
+        {
+            get => Volatile.Read(ref _statusValues);
+            set => Volatile.Write(ref _statusValues, value ?? throw new ArgumentNullException(nameof(value)));
+        }
+
         public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
 
         // Exit delay tracking
@@ -94,22 +153,41 @@ namespace NeoHub.Services.Models
         public bool ExitDelayAudible { get; set; }
         public bool ExitDelayUrgent { get; set; }
 
+        // Entry delay tracking (Notification_Entry_Delay, or the entry delay bit of a status read)
+        public bool EntryDelayActive { get; set; }
+        public DateTime? EntryDelayStartedAt { get; set; }
+        /// <summary>The seconds the panel last reported for the entry delay; null when only a status read told of it.</summary>
+        public int? EntryDelaySeconds { get; set; }
+        public bool EntryDelayUrgent { get; set; }
+
         /// <summary>
-        /// Whether the partition is in any armed state (including arming during exit delay).
+        /// The armed status of the last arm notification that names a mode (Away, Stay, Night, ...) since the partition
+        /// was last disarmed, or of the last status read; null when not known. While <see cref="Status"/> is
+        /// <see cref="PartitionStatus.Arming"/> this is the mode being armed, when the panel has told it already.
+        /// </summary>
+        public PartitionStatus? ArmedMode { get; set; }
+
+        /// <summary>Where the partition is in an arming sequence (<see cref="NeoHub.Services.PartitionArmingService"/>).</summary>
+        internal PartitionArmingPhase ArmingPhase { get; set; }
+
+        /// <summary>The armed status the partition returns to when the entry delay ends without a disarm.</summary>
+        internal PartitionStatus? StatusBeforePending { get; set; }
+
+        /// <summary>
+        /// Whether the partition is armed in any way: armed, arming (exit delay), in its entry delay or in alarm.
         /// </summary>
         public bool IsArmed => Status is PartitionStatus.ArmedAway
                                       or PartitionStatus.ArmedHome
                                       or PartitionStatus.ArmedNight
-                                      or PartitionStatus.Arming;
+                                      or PartitionStatus.Arming
+                                      or PartitionStatus.Pending
+                                      or PartitionStatus.Triggered;
 
         /// <summary>
-        /// The effective status, accounting for exit delay.
-        /// During exit delay, this returns Arming regardless of the stored Status.
+        /// The same as <see cref="Status"/>. It used to turn the stored status into Arming while the exit delay ran
+        /// on NeoHub's own clock; the status itself now says so, from the panel's notifications.
         /// </summary>
-        public PartitionStatus EffectiveStatus =>
-            ExitDelayActive && ExitDelayRemaining.HasValue && ExitDelayRemaining.Value > TimeSpan.Zero
-                ? PartitionStatus.Arming
-                : Status;
+        public PartitionStatus EffectiveStatus => Status;
 
         /// <summary>
         /// Returns the remaining exit delay time, or null if no delay is active.

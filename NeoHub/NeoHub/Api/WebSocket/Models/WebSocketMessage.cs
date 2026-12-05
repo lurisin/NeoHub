@@ -123,6 +123,14 @@ namespace NeoHub.Api.WebSocket.Models
         public bool Siren { get; init; }
         /// <summary>An alarm is in the partition's memory (PartitionState.AlarmsInMemory).</summary>
         public bool AlarmMemory { get; init; }
+        /// <summary>The delay that is running: "exit", "entry" or null (PartitionState.Delay).</summary>
+        public string? DelayType { get; init; }
+        /// <summary>The duration in seconds the panel last reported for the delay; null without a delay or when not known.</summary>
+        public int? DelaySeconds { get; init; }
+        /// <summary>The delay is in its last seconds (the keypads beep faster).</summary>
+        public bool DelayUrgent { get; init; }
+        /// <summary>The keypads sound the delay; null for the entry delay (the panel does not tell) and without a delay.</summary>
+        public bool? DelayAudible { get; init; }
     }
 
     public record ZoneUpdateMessage : WebSocketMessage
@@ -213,6 +221,14 @@ namespace NeoHub.Api.WebSocket.Models
         public bool Siren { get; init; }
         /// <summary>An alarm is in the partition's memory (PartitionState.AlarmsInMemory).</summary>
         public bool AlarmMemory { get; init; }
+        /// <summary>The delay that is running: "exit", "entry" or null (PartitionState.Delay).</summary>
+        public string? DelayType { get; init; }
+        /// <summary>The duration in seconds the panel last reported for the delay; null without a delay or when not known.</summary>
+        public int? DelaySeconds { get; init; }
+        /// <summary>The delay is in its last seconds (the keypads beep faster).</summary>
+        public bool DelayUrgent { get; init; }
+        /// <summary>The keypads sound the delay; null for the entry delay (the panel does not tell) and without a delay.</summary>
+        public bool? DelayAudible { get; init; }
     }
 
     public record ZoneDto

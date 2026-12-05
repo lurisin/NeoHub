@@ -15,17 +15,29 @@ namespace NeoHub.Services.Handlers
         private readonly IPanelStateService _panelState;
         private readonly IConnectionSettingsProvider _settingsProvider;
         private readonly ILogger<SessionLifecycleHandler> _logger;
+        private readonly PartitionArmingService? _arming;
 
         public SessionLifecycleHandler(
             ISessionMonitor monitor,
             IPanelStateService panelState,
             IConnectionSettingsProvider settingsProvider,
             ILogger<SessionLifecycleHandler> logger)
+            : this(monitor, panelState, settingsProvider, logger, arming: null)
+        {
+        }
+
+        public SessionLifecycleHandler(
+            ISessionMonitor monitor,
+            IPanelStateService panelState,
+            IConnectionSettingsProvider settingsProvider,
+            ILogger<SessionLifecycleHandler> logger,
+            PartitionArmingService? arming)
         {
             _monitor = monitor;
             _panelState = panelState;
             _settingsProvider = settingsProvider;
             _logger = logger;
+            _arming = arming;
         }
 
         public Task Handle(SessionConnectedNotification notification, CancellationToken cancellationToken)
@@ -59,6 +71,7 @@ namespace NeoHub.Services.Handlers
         {
             _logger.LogInformation("Session disconnected");
             _panelState.RemoveSession(notification.SessionId);
+            _arming?.SessionRemoved(notification.SessionId);
             _monitor.NotifyChanged();
             return Task.CompletedTask;
         }

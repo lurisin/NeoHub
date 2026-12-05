@@ -14,13 +14,16 @@ namespace NeoHub.Services.Handlers
     {
         private readonly IPanelStateService _service;
         private readonly ILogger<PartitionStatusNotificationHandler> _logger;
+        private readonly PartitionArmingService _arming;
 
         public PartitionStatusNotificationHandler(
             IPanelStateService service,
-            ILogger<PartitionStatusNotificationHandler> logger)
+            ILogger<PartitionStatusNotificationHandler> logger,
+            PartitionArmingService arming)
         {
             _service = service;
             _logger = logger;
+            _arming = arming;
         }
 
         public Task Handle(
@@ -41,13 +44,8 @@ namespace NeoHub.Services.Handlers
 
             // Any ready-status notification means the partition is disarmed.
             // This clears stale armed/arming state if the panel cancelled arming
-            // (e.g., door opened during exit delay).
-            partition.Status = PartitionStatus.Disarmed;
-            partition.ExitDelayActive = false;
-            partition.ExitDelayStartedAt = null;
-            partition.ExitDelayDurationSeconds = 0;
-            partition.ExitDelayAudible = false;
-            partition.ExitDelayUrgent = false;
+            // (e.g., door opened during exit delay), and ends an exit or entry delay.
+            _arming.ApplyReadyStatus(sessionId, partition);
 
             partition.LastUpdated = notification.ReceivedAt;
 

@@ -26,6 +26,7 @@ namespace NeoHub.Services.Handlers
         private readonly IOptionsMonitor<PanelConnectionsSettings> _connectionSettings;
         private readonly ILogger<PanelConfigurationHandler> _logger;
         private readonly PartitionConditionsService _conditions;
+        private readonly PartitionArmingService _arming;
 
         /// <summary>With its own <see cref="PartitionConditionsService"/> (the conditions state is kept on the session state).</summary>
         public PanelConfigurationHandler(
@@ -33,8 +34,9 @@ namespace NeoHub.Services.Handlers
             IPanelStateService panelState,
             IPanelConfigurationService configService,
             IOptionsMonitor<PanelConnectionsSettings> connectionSettings,
-            ILogger<PanelConfigurationHandler> logger)
-            : this(mediator, panelState, configService, connectionSettings, logger,
+            ILogger<PanelConfigurationHandler> logger,
+            PartitionArmingService arming)
+            : this(mediator, panelState, configService, connectionSettings, logger, arming,
                 new PartitionConditionsService(panelState, connectionSettings, NullLogger<PartitionConditionsService>.Instance))
         {
         }
@@ -45,6 +47,7 @@ namespace NeoHub.Services.Handlers
             IPanelConfigurationService configService,
             IOptionsMonitor<PanelConnectionsSettings> connectionSettings,
             ILogger<PanelConfigurationHandler> logger,
+            PartitionArmingService arming,
             PartitionConditionsService conditions)
         {
             _mediator = mediator;
@@ -52,6 +55,7 @@ namespace NeoHub.Services.Handlers
             _configService = configService;
             _connectionSettings = connectionSettings;
             _logger = logger;
+            _arming = arming;
             _conditions = conditions;
         }
 
@@ -334,31 +338,9 @@ namespace NeoHub.Services.Handlers
                 var s1 = response.Status1;
                 var s2 = response.Status2;
 
-                // Map flags to status — check in priority order
-                if (s2.HasFlag(ModulePartitionStatus.PartitionStatus2.PartitionInAlarm))
-                {
-                    state.Status = PartitionStatus.Triggered;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress))
-                {
-                    state.Status = PartitionStatus.Pending;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.StayArmed))
-                {
-                    state.Status = PartitionStatus.ArmedHome;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.NightArmed))
-                {
-                    state.Status = PartitionStatus.ArmedNight;
-                }
-                else if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed))
-                {
-                    state.Status = PartitionStatus.ArmedAway;
-                }
-                else
-                {
-                    state.Status = PartitionStatus.Disarmed;
-                }
+                // Map flags to status, in priority order (alarm, entry delay, then the armed bits), and the exit
+                // and entry delay bits (PartitionArmingService).
+                _arming.ApplyStatusRead(sessionId, state, s1, s2);
 
                 state.IsReady = !s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed)
                     && (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToArm)
@@ -366,20 +348,6 @@ namespace NeoHub.Services.Handlers
 
                 // The trouble flag (and the trouble types), siren and alarm memory, with the rules shared with the re-reads.
                 _conditions.ApplyStatusRead(sessionId, session, state, s2, requestedAt, StatusReadKind.ConnectPull, _logger);
-
-                if (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ExitDelayInProgress))
-                {
-                    if (!state.ExitDelayActive)
-                    {
-                        state.ExitDelayActive = true;
-                        state.ExitDelayStartedAt = DateTime.UtcNow;
-                    }
-                }
-                else
-                {
-                    state.ExitDelayActive = false;
-                    state.ExitDelayStartedAt = null;
-                }
 
                 state.LastUpdated = DateTime.UtcNow;
                 _panelState.UpdatePartition(sessionId, state);

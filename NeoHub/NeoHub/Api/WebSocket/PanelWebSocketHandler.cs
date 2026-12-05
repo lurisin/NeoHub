@@ -258,18 +258,24 @@ namespace NeoHub.Api.WebSocket
                         Partitions = partitions
                             .Select(kvp =>
                             {
-                                // Read once: the conditions of one moment, even while they change.
+                                // Read once: the conditions, and the status with its delay, of one moment, even
+                                // while they change.
                                 var conditions = kvp.Value.ConditionValues;
+                                var status = kvp.Value.StatusValues;
                                 return new PartitionDto
                                 {
                                     PartitionNumber = kvp.Key,
                                     Name = kvp.Value.DisplayName,
-                                    Status = kvp.Value.EffectiveStatus,
-                                    Ready = ReadyForClients(kvp.Value),
+                                    Status = status.Status,
+                                    Ready = ReadyForClients(kvp.Value, status.Status),
                                     Troubles = conditions.TroublesPresent,
                                     TroubleTypes = TroubleTypesForClients(conditions),
                                     Siren = conditions.SirenActive,
-                                    AlarmMemory = conditions.AlarmsInMemory
+                                    AlarmMemory = conditions.AlarmsInMemory,
+                                    DelayType = status.Delay.Type,
+                                    DelaySeconds = status.Delay.Seconds,
+                                    DelayUrgent = status.Delay.Urgent,
+                                    DelayAudible = status.Delay.Audible
                                 };
                             })
                             .ToList(),
@@ -523,7 +529,7 @@ namespace NeoHub.Api.WebSocket
         /// Sent in full_state so clients know which optional protocol features they can use, in this order. New
         /// capabilities are appended here; "fap" always comes last (<see cref="CurrentCapabilities"/>).
         /// </summary>
-        private static readonly string[] _capabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory" };
+        private static readonly string[] _capabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory", "partition_delay" };
 
         /// <summary>Advertised, last, only while AllowFapCommands is on.</summary>
         internal const string FapCapability = "fap";
@@ -602,25 +608,33 @@ namespace NeoHub.Api.WebSocket
                 return;
             }
 
-            // Read once: the conditions of one moment, even while another thread changes them.
+            // Read once: the conditions, and the status with its delay, of one moment, even while another thread
+            // changes them.
             var conditions = e.Partition.ConditionValues;
+            var status = e.Partition.StatusValues;
+            var ready = ReadyForClients(e.Partition, status.Status);
 
-            _logger.LogDebug("Broadcasting partition_update: Session={SessionId}, Partition={Partition}, Status={Status}, Ready={Ready}, Troubles={Troubles}, Siren={Siren}, AlarmMemory={AlarmMemory}",
-                e.SessionId, e.Partition.PartitionNumber, e.Partition.EffectiveStatus, ReadyForClients(e.Partition), conditions.TroublesPresent,
-                conditions.SirenActive, conditions.AlarmsInMemory);
+            _logger.LogDebug("Broadcasting partition_update: Session={SessionId}, Partition={Partition}, Status={Status}, Ready={Ready}, Troubles={Troubles}, Siren={Siren}, AlarmMemory={AlarmMemory}, Delay={DelayType} {DelaySeconds}s urgent={DelayUrgent}",
+                e.SessionId, e.Partition.PartitionNumber, status.Status, ready, conditions.TroublesPresent,
+                conditions.SirenActive, conditions.AlarmsInMemory,
+                status.Delay.Type ?? "none", status.Delay.Seconds, status.Delay.Urgent);
 
-            // Raised for every partition update, including a ready-status, trouble, trouble type, siren or alarm memory
-            // change with no status change.
+            // Raised for every partition update, including a ready-status, trouble, trouble type, siren, alarm memory
+            // or delay change with no status change.
             var message = new PartitionUpdateMessage
             {
                 SessionId = e.SessionId,
                 PartitionNumber = e.Partition.PartitionNumber,
-                Status = e.Partition.EffectiveStatus,
-                Ready = ReadyForClients(e.Partition),
+                Status = status.Status,
+                Ready = ready,
                 Troubles = conditions.TroublesPresent,
                 TroubleTypes = TroubleTypesForClients(conditions),
                 Siren = conditions.SirenActive,
-                AlarmMemory = conditions.AlarmsInMemory
+                AlarmMemory = conditions.AlarmsInMemory,
+                DelayType = status.Delay.Type,
+                DelaySeconds = status.Delay.Seconds,
+                DelayUrgent = status.Delay.Urgent,
+                DelayAudible = status.Delay.Audible
             };
 
             _ = BroadcastMessageAsync(message);
@@ -717,10 +731,10 @@ namespace NeoHub.Api.WebSocket
         /// The "ready" flag sent to clients: the panel's ready flag while the partition is disarmed, otherwise false.
         /// PartitionState.IsReady only changes on ready-status notifications, which the panel sends while disarmed,
         /// so after arming it would keep its last value (usually true); the status pull already sets it to false while
-        /// armed. Based on EffectiveStatus, so the exit delay counts as not ready too.
+        /// armed. The exit delay (Arming) counts as not ready too.
         /// </summary>
-        private static bool ReadyForClients(Services.Models.PartitionState partition) =>
-            partition.IsReady && partition.EffectiveStatus == Services.Models.PartitionStatus.Disarmed;
+        private static bool ReadyForClients(Services.Models.PartitionState partition, Services.Models.PartitionStatus status) =>
+            partition.IsReady && status == Services.Models.PartitionStatus.Disarmed;
 
         /// <summary>The trouble types sent to clients: always [] while the partition's troubles flag is off.</summary>
         private static IReadOnlyList<string> TroubleTypesForClients(Services.Models.PartitionConditionValues conditions) =>

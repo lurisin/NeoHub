@@ -95,20 +95,26 @@ public class SirenMemoryTests
     [Fact]
     public async Task Any_arm_or_disarm_turns_the_siren_off_in_the_same_frame()
     {
-        await using var s = await StartAsync();
+        var time = new ManualTimeProvider();
+        await using var s = await ConditionsScenario.StartAsync(time: time);
         s.Pull(false, false);
         s.SirenMemoryUpdates();
 
-        // A siren from the bell, whose "off" never arrives: the next arm clears it.
+        // A siren from the bell, whose "off" never arrives: the next arm clears it, in the arm's own frame. The
+        // armed status follows when no exit delay has started (PartitionArmingService.ArmSettleTime).
         await s.Bell(BellOn);
         s.SirenMemoryUpdates();
         await s.ArmDisarm(1, ArmingMode.StayArm);
+        Assert.Equal(new[] { "p1 disarmed siren:off memory:off" }, s.SirenMemoryUpdates());
+        time.Advance(PartitionArmingService.ArmSettleTime);
         Assert.Equal(new[] { "p1 armed_home siren:off memory:off" }, s.SirenMemoryUpdates());
 
         // A siren from the bit only.
         s.ReadBits(2, SirenBit);
         s.SirenMemoryUpdates();
         await s.ArmDisarm(2, ArmingMode.AwayArm);
+        Assert.Equal(new[] { "p2 disarmed siren:off memory:off" }, s.SirenMemoryUpdates());
+        time.Advance(PartitionArmingService.ArmSettleTime);
         Assert.Equal(new[] { "p2 armed_away siren:off memory:off" }, s.SirenMemoryUpdates());
 
         // Nothing to clear: the arm's frame only, and no log line.
@@ -263,10 +269,10 @@ public class SirenMemoryTests
         var state = JsonDocument.Parse(host.Client.FramesSince(n).Single()).RootElement;
         var partitions = state.GetProperty("sessions")[0].GetProperty("partitions");
         Assert.Equal(
-            """{"partition_number":1,"name":"Partition 1","status":"disarmed","ready":true,"troubles":false,"trouble_types":[],"siren":true,"alarm_memory":true}""",
+            """{"partition_number":1,"name":"Partition 1","status":"disarmed","ready":true,"troubles":false,"trouble_types":[],"siren":true,"alarm_memory":true,"delay_type":null,"delay_seconds":null,"delay_urgent":false,"delay_audible":null}""",
             partitions[0].GetRawText());
         Assert.Equal(
-            """{"partition_number":2,"name":"Partition 2","status":"disarmed","ready":true,"troubles":false,"trouble_types":[],"siren":false,"alarm_memory":true}""",
+            """{"partition_number":2,"name":"Partition 2","status":"disarmed","ready":true,"troubles":false,"trouble_types":[],"siren":false,"alarm_memory":true,"delay_type":null,"delay_seconds":null,"delay_urgent":false,"delay_audible":null}""",
             partitions[1].GetRawText());
         Assert.Equal(TestHost.BaseCapabilities, state.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
 
