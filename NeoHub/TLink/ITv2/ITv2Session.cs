@@ -305,6 +305,7 @@ internal sealed class ITv2Session : IITv2Session
                     if (packet.Message is not SimpleAck)
                     {
                         LogUndecodedNotifications(packet.Message);
+                        LogConnectBurstArmDisarm(packet.Message);
                         if (!await PassOnConnectBurstTroublesAsync(packet.Message, ct))
                             _logger.LogDebug("Discarding pre-ready notification: {MessageType}", packet.Message.GetType().Name);
                     }
@@ -390,6 +391,26 @@ internal sealed class ITv2Session : IITv2Session
             await _notificationChannel.Writer.WriteAsync(subMessage, ct);
         }
         return troubles.Count > 0 && troubles.Count == multiMsg.Messages.Length;
+    }
+
+    /// <summary>
+    /// An arm or disarm notification of the initial burst tells the state the panel is in, not something that just
+    /// happened. It is discarded with the rest of the burst, so it is never reported as an arm or disarm event, and
+    /// logged at Information so the log of a reconnect shows what the panel sent.
+    /// </summary>
+    private void LogConnectBurstArmDisarm(IMessageData message)
+    {
+        if (message is MultipleMessagePacket multiMsg)
+        {
+            foreach (var subMessage in multiMsg.Messages)
+                LogConnectBurstArmDisarm(subMessage);
+        }
+        else if (message is NotificationArmDisarm armDisarm)
+        {
+            _logger.LogInformation(
+                "Arm/disarm notification in the initial burst, not reported as an event: Partition {Partition} {ArmMode} via {Method} by user {UserId}",
+                armDisarm.Partition, armDisarm.ArmMode, armDisarm.Method, armDisarm.UserId);
+        }
     }
 
     private void LogUndecodedNotifications(IMessageData message)
