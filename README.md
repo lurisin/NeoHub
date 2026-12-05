@@ -254,6 +254,25 @@ A keypad alarm does not change the partition's `status`: it stays `disarmed` or 
 
 These message layouts are inferred from what one PowerSeries Neo panel sent; they are not documented. Anything that does not fit them is logged at Information with its bytes and ignored.
 
+### Exit and entry delays for WebSocket clients
+
+`full_state.capabilities` lists `partition_delay`. A partition's `status` is `arming` while the panel's exit delay runs and `pending` while its entry delay runs, and every partition in `full_state` and `partition_update` carries:
+
+- `delay_type`: `"exit"`, `"entry"` or `null` when no delay runs.
+- `delay_seconds`: the seconds the panel last reported for the delay (the whole delay at its start, then 10 when its last seconds begin). It is not a countdown. `null` without a delay, and for an entry delay that NeoHub only knows from the status read after a reconnect.
+- `delay_urgent`: the delay is in its last seconds (the keypads beep faster).
+- `delay_audible`: whether the keypads sound the exit delay; `null` for the entry delay (its message does not tell) and without a delay.
+
+A change of any of them alone sends a `partition_update` (for example when the last seconds begin).
+
+How `status` behaves around the delays:
+
+- **Exit delay.** `arming` starts with the panel's first exit delay message and lasts until the panel names the arm mode, which it does right after the delay ended; so an arming that the panel turns into Stay because nobody left goes from `arming` straight to `armed_home`. The panel sends its first arm message a few milliseconds before the first exit delay message: NeoHub no longer reports that as an armed status before `arming`. It waits 0.25 s for the exit delay instead, so an arming with no exit delay (Stay with no entry delay, for example) shows its armed status 0.25 s later than in earlier versions.
+- **Entry delay.** `pending` starts with the panel's entry delay message and ends with a disarm (`disarmed`), with the panel's message that the delay ended (back to the armed status of before; the alarm that follows shows as `siren` and `alarm_memory`, not as a status), or with any other status the panel reports. After a reconnect during an entry delay the status read gives `pending` too.
+- **When the panel does not say how it ends**, NeoHub does not wait forever and logs a Warning: 2 s after the exit delay ended with no arm mode (or after an arm message with no mode and no exit delay) the status becomes the last mode the panel named since the partition was disarmed, else `armed_away`; a delay whose end is not reported is ended 10 s after the seconds it last reported (an entry delay known only from a status read: after 265 s), the entry delay back to the armed status, the exit delay like the 2 s case.
+
+The entry delay message (`Notification_Entry_Delay`, 0x0231) is not documented; its layout `[partition][flags][seconds]` is inferred from what one PowerSeries Neo panel sent (flags 01 with 45 s at the start, 03 with 10 s for the last seconds, 00 with 0 s at the end). NeoHub takes flags 00 with 0 s as the end and anything else as a running delay, and bit 02 as "last seconds"; bit 01 is not given a meaning. The exit delay uses other flag values. A message that does not fit the layout is logged at Information with its bytes and ignored.
+
 ### Experimental: FAP commands (Fire / Auxiliary / Panic)
 
 > **Warning:** a FAP command raises a **real alarm**. The panel sounds it and reports it to the monitoring station.
