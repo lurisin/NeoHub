@@ -545,7 +545,7 @@ public class PartitionArmingTests
         }
 
         time.Advance(600);
-        Assert.Empty(host.Logs.Entries.Where(e => e.Level >= LogLevel.Warning && e.Category.EndsWith(nameof(PartitionArmingService))));
+        Assert.DoesNotContain(host.Logs.Entries, e => e.Level >= LogLevel.Warning && e.Category.EndsWith(nameof(PartitionArmingService)));
     }
 
     [Fact]
