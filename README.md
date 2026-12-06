@@ -273,6 +273,27 @@ How `status` behaves around the delays:
 
 The entry delay message (`Notification_Entry_Delay`, 0x0231) is not documented; its layout `[partition][flags][seconds]` is inferred from what one PowerSeries Neo panel sent (flags 01 with 45 s at the start, 03 with 10 s for the last seconds, 00 with 0 s at the end). NeoHub takes flags 00 with 0 s as the end and anything else as a running delay, and bit 02 as "last seconds"; bit 01 is not given a meaning. The exit delay uses other flag values. A message that does not fit the layout is logged at Information with its bytes and ignored.
 
+### Arm and disarm events for WebSocket clients
+
+`full_state.capabilities` lists `arm_disarm_events`. For every arm or disarm the panel reports, NeoHub broadcasts:
+
+```json
+{"type":"arm_disarm","session_id":"...","partition":1,"action":"disarm","mode":"Disarm","method":"access_code","user":7,"user_label":"Test User","time":"2026-01-01T10:00:00.123Z"}
+```
+
+- `action`: `disarm`, `arm_away`, `arm_home`, `arm_night`, `arm` (an arm message that names no mode: a keypad arming with a code gives `arm` and then a second event with the mode) or `other` (every mode NeoHub has no armed status for; `mode` still names it).
+- `mode`: the panel's arm mode by name (`Disarm`, `AwayArm`, `StayArm`, `NightArm`, `UserArm`, ...), a number when it has no name.
+- `method`: `access_code`, `function_key`, or `null` when the panel named neither.
+- `user`: the user number the panel reported, or `null` when it reported none (user 0).
+- `user_label`: that user's name, trimmed, or `null` when there is no user or NeoHub knows no name for it.
+- `time`: when NeoHub received the message (UTC, NeoHub's clock).
+
+It is an event, not a state: it is sent once, is not part of `full_state`, and nothing is sent for the state a panel reports when it connects or reconnects (arm and disarm messages of the panel's initial burst are logged at Information and discarded). `partition_update` and `full_state` are unchanged by it; the status still travels in `partition_update`, and the order of the two messages is not fixed. A client that does not know the message type should ignore it.
+
+What the user number means comes from the panel. On the one PowerSeries Neo this was captured from, a disarm carried the number of the user whose code was used, from a keypad (`access_code`) and from a WebSocket `disarm` command with a code (`function_key`) alike; an arm by WebSocket command and a one-touch arm at a keypad carried user 0, so `user` is `null` for them. Access codes are never part of the message or of the log.
+
+The names are the panel's user labels. NeoHub reads them right after each connect to the panel, once the state has been sent to the clients (the same read the Users page does first; it needs no access code), again whenever the Users page reads the users, and whenever the panel sends a label by itself. A name changed at a keypad shows after the next of those. When the Users page has read the users, the name it shows is the one used. An event in the first seconds after a connect, before the labels have been read, carries `user` without `user_label`; so does every event when the label read fails (each request waits 5 s at most, the first one that is not answered ends the read, and the whole read ends after 30 s). The Users page and the trouble re-reads start when the label read is over.
+
 ### Experimental: FAP commands (Fire / Auxiliary / Panic)
 
 > **Warning:** a FAP command raises a **real alarm**. The panel sounds it and reports it to the monitoring station.
