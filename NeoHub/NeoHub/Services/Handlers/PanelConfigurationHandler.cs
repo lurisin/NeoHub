@@ -37,7 +37,7 @@ namespace NeoHub.Services.Handlers
             ILogger<PanelConfigurationHandler> logger,
             PartitionArmingService arming)
             : this(mediator, panelState, configService, connectionSettings, logger, arming,
-                new PartitionConditionsService(panelState, connectionSettings, NullLogger<PartitionConditionsService>.Instance))
+                new PartitionConditionsService(panelState, connectionSettings, NullLogger<PartitionConditionsService>.Instance, arming))
         {
         }
 
@@ -425,16 +425,17 @@ namespace NeoHub.Services.Handlers
                 var s1 = response.Status1;
                 var s2 = response.Status2;
 
+                // The trouble flag (and the trouble types), siren and alarm memory, with the rules shared with the re-reads.
+                _conditions.ApplyStatusRead(sessionId, session, state, s2, requestedAt, StatusReadKind.ConnectPull, _logger);
+
                 // Map flags to status, in priority order (alarm, entry delay, then the armed bits), and the exit
-                // and entry delay bits (PartitionArmingService).
+                // and entry delay bits (PartitionArmingService). After the conditions: a siren that sounds on an
+                // armed partition is an alarm too.
                 _arming.ApplyStatusRead(sessionId, state, s1, s2);
 
                 state.IsReady = !s1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed)
                     && (s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToArm)
                         || s1.HasFlag(ModulePartitionStatus.PartitionStatus1.ReadyToForceArm));
-
-                // The trouble flag (and the trouble types), siren and alarm memory, with the rules shared with the re-reads.
-                _conditions.ApplyStatusRead(sessionId, session, state, s2, requestedAt, StatusReadKind.ConnectPull, _logger);
 
                 state.LastUpdated = DateTime.UtcNow;
                 _panelState.UpdatePartition(sessionId, state);

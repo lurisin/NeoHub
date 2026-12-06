@@ -7,7 +7,8 @@ namespace NeoHub.Services
     /// <summary>
     /// Derives the partitions' status (<see cref="PartitionState.Status"/>) and their exit or entry delay
     /// (<see cref="PartitionState.Delay"/>) from the panel's arm/disarm, exit delay, entry delay and ready-status
-    /// notifications and from the status read of the connect pull.
+    /// notifications, from the partition's siren (<see cref="PartitionConditionsService"/>) and from the status read
+    /// of the connect pull.
     ///
     /// Rules:
     /// <list type="bullet">
@@ -23,12 +24,21 @@ namespace NeoHub.Services
     /// One without a mode waits up to <see cref="ArmModeTimeout"/> for an exit delay or a mode, then gives
     /// ArmedAway with a Warning.</item>
     /// <item>An entry delay notification of a running delay gives Pending; the armed status of before is kept.
-    /// Pending ends with a disarm, with the notification that the delay ended (back to the armed status; the siren
-    /// and the alarm memory are reported apart), or with any other status the panel reports.</item>
+    /// Pending ends with a disarm, with the siren (Triggered, see below), with the notification that the delay ended
+    /// (back to the armed status), or with any other status the panel reports.</item>
+    /// <item>When the siren of a partition that is armed or in its entry delay turns on, the status is Triggered, and
+    /// the armed status of before is kept. Triggered ends with a disarm or with any other status the panel reports.
+    /// When the siren stops, the armed status of before is reported again <see cref="AlarmEndHold"/> later, unless a
+    /// disarm arrived meanwhile (the panel reports the siren off just before the disarm that stopped it); an entry
+    /// delay that starts in that time gives Pending at once. While the siren sounds, an entry delay notification
+    /// does not change the status. A siren that turns on while the partition is disarmed or Arming does not change
+    /// the status.</item>
     /// <item>A delay whose end the panel does not report is ended here <see cref="DelayTimeoutMargin"/> after the
     /// seconds it last reported, with a Warning: the entry delay back to the armed status, the exit delay to the
     /// last mode named, else ArmedAway. An entry delay known only from a status read is given
     /// <see cref="LongestDelaySeconds"/>.</item>
+    /// <item>A status read gives Triggered for the panel's alarm bit, as before, and also for a siren that sounds on
+    /// a partition that is armed or in its entry delay.</item>
     /// </list>
     /// The callers store and announce the partition they pass in; changes made when a time is over are announced
     /// here, never for a partition or session that was removed meanwhile.
@@ -47,10 +57,14 @@ namespace NeoHub.Services
         /// <summary>The longest delay a panel can be programmed with, used when the seconds are not known.</summary>
         public const int LongestDelaySeconds = 255;
 
+        /// <summary>How long after the siren stopped a disarm is awaited before the armed status is reported again.</summary>
+        public static readonly TimeSpan AlarmEndHold = TimeSpan.FromSeconds(2);
+
         private enum Slot
         {
             Arming,
             EntryDelay,
+            AlarmEnd,
         }
 
         private sealed record TimerState(string SessionId, PartitionState Partition, Slot Slot, long Generation);
@@ -136,6 +150,7 @@ namespace NeoHub.Services
                             Cancel(sessionId, partition, Slot.Arming);
                             partition.ArmingPhase = PartitionArmingPhase.None;
                             EndEntryDelay(sessionId, partition);
+                            EndAlarm(sessionId, partition);
                             status = armed;
                         }
                         break;
@@ -164,6 +179,7 @@ namespace NeoHub.Services
                     partition.ExitDelayUrgent = delay.IsUrgent;
 
                     EndEntryDelay(sessionId, partition);
+                    EndAlarm(sessionId, partition);
                     partition.ArmingPhase = PartitionArmingPhase.ExitDelay;
                     status = PartitionStatus.Arming;
                     Start(sessionId, partition, Slot.Arming, TimeSpan.FromSeconds(delay.DurationInSeconds) + DelayTimeoutMargin);
@@ -210,18 +226,31 @@ namespace NeoHub.Services
                 }
                 else
                 {
+                    if (status == PartitionStatus.Triggered && partition.SirenActive)
+                    {
+                        // The siren sounds: the alarm outranks the delay, as in a status read.
+                        log.LogInformation(
+                            "Entry delay reported for partition {Partition} while its siren sounds; the status stays {Status}",
+                            partition.PartitionNumber, status);
+                        return partition;
+                    }
+
                     if (status != PartitionStatus.Pending)
                     {
-                        if (!IsArmedStatus(status))
+                        // In alarm with the siren off (it stopped a moment ago, or a status read told of the alarm):
+                        // the entry delay starts from the armed status of before the alarm.
+                        var before = status == PartitionStatus.Triggered ? partition.StatusBeforeAlarm ?? status : status;
+                        if (!IsArmedStatus(before))
                             log.LogInformation(
                                 "Entry delay reported for partition {Partition} while its status was {Status}",
                                 partition.PartitionNumber, status);
-                        partition.StatusBeforePending = IsArmedStatus(status)
-                            ? status
+                        partition.StatusBeforePending = IsArmedStatus(before)
+                            ? before
                             : partition.ArmedMode ?? PartitionStatus.ArmedAway;
                         Cancel(sessionId, partition, Slot.Arming);
                         partition.ArmingPhase = PartitionArmingPhase.None;
                         ClearExitDelay(partition);
+                        EndAlarm(sessionId, partition);
                     }
 
                     var seconds = Math.Max(0, delay.Seconds);
@@ -246,6 +275,44 @@ namespace NeoHub.Services
                 Reset(sessionId, partition, PartitionStatus.Disarmed);
         }
 
+        /// <summary>
+        /// The siren of <paramref name="partition"/> turned on or off (<see cref="PartitionConditionsService"/>, which
+        /// calls this before it announces the partition, so one update tells the siren and the status). On, while the
+        /// partition is armed or in its entry delay: Triggered. Off, while Triggered: the armed status of before is
+        /// reported <see cref="AlarmEndHold"/> later, unless something else ends the alarm first.
+        /// </summary>
+        public void ApplySiren(string sessionId, PartitionState partition, bool on)
+        {
+            lock (_gate)
+            {
+                var status = partition.Status;
+                if (!on)
+                {
+                    if (status == PartitionStatus.Triggered)
+                        Start(sessionId, partition, Slot.AlarmEnd, AlarmEndHold);
+                    return;
+                }
+
+                // Sounding again before the armed status was reported: the alarm goes on.
+                Cancel(sessionId, partition, Slot.AlarmEnd);
+
+                PartitionStatus before;
+                if (status == PartitionStatus.Pending)
+                    before = partition.StatusBeforePending ?? partition.ArmedMode ?? PartitionStatus.ArmedAway;
+                else if (IsArmedStatus(status))
+                    before = status;
+                else
+                    return;
+
+                _logger.LogInformation(
+                    "Partition {Partition} in alarm: its siren sounds while {Status} (Session: {SessionId})",
+                    partition.PartitionNumber, status, sessionId);
+                EndEntryDelay(sessionId, partition);
+                partition.StatusBeforeAlarm = before;
+                Commit(partition, PartitionStatus.Triggered);
+            }
+        }
+
         #endregion
 
         #region Status read (connect pull)
@@ -254,7 +321,10 @@ namespace NeoHub.Services
         /// The status read of the connect pull of <paramref name="partition"/>: alarm, entry delay, then the armed
         /// bits, as before. With the entry delay bit the status is Pending, and the armed bits are kept as the status
         /// to return to. The exit delay bit alone does not give Arming (the read tells no duration); an exit delay
-        /// that notifications already told of stays as it is while the bit is set.
+        /// that notifications already told of stays as it is while the bit is set. A siren that sounds
+        /// (<see cref="PartitionState.SirenActive"/>, which the caller has set from this read already) on a partition
+        /// that is armed or in its entry delay is an alarm too, as with the bell notification. For Triggered the
+        /// armed bits are kept as the status to return to when the siren stops.
         /// </summary>
         public void ApplyStatusRead(
             string sessionId,
@@ -269,9 +339,11 @@ namespace NeoHub.Services
                     : status1.HasFlag(ModulePartitionStatus.PartitionStatus1.NightArmed) ? PartitionStatus.ArmedNight
                     : status1.HasFlag(ModulePartitionStatus.PartitionStatus1.Armed) ? PartitionStatus.ArmedAway
                     : null;
-                var inAlarm = status2.HasFlag(ModulePartitionStatus.PartitionStatus2.PartitionInAlarm);
-                var entryDelay = !inAlarm && status1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress);
+                var entryDelayBit = status1.HasFlag(ModulePartitionStatus.PartitionStatus1.EntryDelayInProgress);
                 var exitDelay = status1.HasFlag(ModulePartitionStatus.PartitionStatus1.ExitDelayInProgress);
+                var inAlarm = status2.HasFlag(ModulePartitionStatus.PartitionStatus2.PartitionInAlarm)
+                    || (partition.SirenActive && !exitDelay && (armed is not null || entryDelayBit));
+                var entryDelay = !inAlarm && entryDelayBit;
 
                 PartitionStatus status;
                 if (exitDelay && !inAlarm && !entryDelay && partition.ArmingPhase == PartitionArmingPhase.ExitDelay)
@@ -300,6 +372,13 @@ namespace NeoHub.Services
                         : entryDelay ? PartitionStatus.Pending
                         : armed ?? PartitionStatus.Disarmed;
                 }
+
+                // The read replaces what was known of an alarm: nothing is awaited for a siren that stopped before it.
+                Cancel(sessionId, partition, Slot.AlarmEnd);
+                partition.StatusBeforeAlarm = status != PartitionStatus.Triggered ? null
+                    : armed ?? (entryDelayBit
+                        ? partition.StatusBeforePending ?? PartitionStatus.ArmedAway
+                        : PartitionStatus.Disarmed);
 
                 if (status == PartitionStatus.Pending)
                 {
@@ -388,7 +467,18 @@ namespace NeoHub.Services
                         return;
 
                     var status = partition.Status;
-                    if (timer.Slot == Slot.EntryDelay)
+                    if (timer.Slot == Slot.AlarmEnd)
+                    {
+                        // Sounding again: the notification of that, which waits for the gate, keeps the alarm.
+                        if (status != PartitionStatus.Triggered || partition.SirenActive)
+                            return;
+                        status = partition.StatusBeforeAlarm ?? partition.ArmedMode ?? PartitionStatus.ArmedAway;
+                        partition.StatusBeforeAlarm = null;
+                        _logger.LogInformation(
+                            "Partition {Partition}: its siren stopped and no disarm followed; reporting {Status} again (Session: {SessionId})",
+                            partition.PartitionNumber, status, timer.SessionId);
+                    }
+                    else if (timer.Slot == Slot.EntryDelay)
                     {
                         if (!partition.EntryDelayActive)
                             return;
@@ -455,7 +545,15 @@ namespace NeoHub.Services
             partition.ArmedMode = null;
             ClearExitDelay(partition);
             EndEntryDelay(sessionId, partition);
+            EndAlarm(sessionId, partition);
             Commit(partition, status);
+        }
+
+        /// <summary>Nothing is awaited for an alarm any more: another status ended it.</summary>
+        private void EndAlarm(string sessionId, PartitionState partition)
+        {
+            Cancel(sessionId, partition, Slot.AlarmEnd);
+            partition.StatusBeforeAlarm = null;
         }
 
         /// <summary>Ends the entry delay; a Pending status goes back to the armed status of before.</summary>

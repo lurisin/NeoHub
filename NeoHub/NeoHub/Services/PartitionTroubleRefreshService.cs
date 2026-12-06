@@ -85,7 +85,7 @@ namespace NeoHub.Services
         /// <summary>
         /// With its own <see cref="PartitionConditionsService"/>: the reads are applied the same way, but no extra read
         /// follows a restored trouble detail (nothing else raises <see cref="PartitionConditionsService.TroubleRereadRequested"/>
-        /// on that instance).
+        /// on that instance), and a siren that a read turns on or off does not change the partition's status.
         /// </summary>
         public PartitionTroubleRefreshService(
             IMediator mediator,

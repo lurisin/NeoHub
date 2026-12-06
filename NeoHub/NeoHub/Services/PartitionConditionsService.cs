@@ -70,6 +70,9 @@ namespace NeoHub.Services
     /// "on" from the bell (a disagreement is logged at Information once); a siren that only the bit turned on goes off
     /// with a read without the bit.</item>
     /// <item>Alarm memory follows AlarmsInMemory of every read and 0x023C (nonzero sets, zero clears).</item>
+    /// <item>A siren that turns on or off is told to <see cref="PartitionArmingService.ApplySiren"/> (when this
+    /// instance was given one) before the partition is announced, so the status that follows from it (Triggered) is
+    /// in the same update.</item>
     /// </list>
     /// Partitions are only updated, never created, and a partition_update is sent only for a visible change.
     /// </summary>
@@ -93,15 +96,19 @@ namespace NeoHub.Services
         private readonly IPanelStateService _panelState;
         private readonly IOptionsMonitor<PanelConnectionsSettings> _settings;
         private readonly ILogger<PartitionConditionsService> _logger;
+        private readonly PartitionArmingService? _arming;
 
+        /// <summary>Without <paramref name="arming"/> the siren does not change the partitions' status.</summary>
         public PartitionConditionsService(
             IPanelStateService panelState,
             IOptionsMonitor<PanelConnectionsSettings> settings,
-            ILogger<PartitionConditionsService> logger)
+            ILogger<PartitionConditionsService> logger,
+            PartitionArmingService? arming = null)
         {
             _panelState = panelState;
             _settings = settings;
             _logger = logger;
+            _arming = arming;
         }
 
         /// <summary>A state 00 left the set of active troubles empty: the session's partitions should be read again soon.</summary>
@@ -130,7 +137,9 @@ namespace NeoHub.Services
         /// Applies a status read of <paramref name="partition"/> (which the connect pull may not have stored yet): its
         /// trouble flag, siren and alarm memory bits, under the rules above. Announces every other partition whose
         /// visible state changed, and this one too unless it was read by the connect pull (<paramref name="kind"/>),
-        /// whose caller announces it. Returns whether this partition's visible state changed.
+        /// whose caller announces it, after it has applied the read to the status
+        /// (<see cref="PartitionArmingService.ApplyStatusRead"/>, which takes the siren set here into account).
+        /// Returns whether this partition's visible state changed.
         /// </summary>
         public bool ApplyStatusRead(
             string sessionId,
@@ -184,7 +193,8 @@ namespace NeoHub.Services
                 ApplyMemoryBit(own, partition.PartitionNumber,
                     status2.HasFlag(ModulePartitionStatus.PartitionStatus2.AlarmsInMemory), requestedAt, log);
 
-                return Publish(sessionId, session, partitions, before, kind == StatusReadKind.ConnectPull ? partition : null, log)
+                var pulled = kind == StatusReadKind.ConnectPull ? partition : null;
+                return Publish(sessionId, session, partitions, before, pulled, log, statusReadFollows: pulled)
                     .Contains(partition);
             }
         }
@@ -546,7 +556,9 @@ namespace NeoHub.Services
         /// <summary>
         /// Recomputes every partition from the tracked state and announces the ones whose visible state changed, except
         /// <paramref name="pulled"/> (announced by its caller: the connect pull, whose changes are logged at Debug there,
-        /// or an arm or disarm notification). Returns the partitions that changed.
+        /// or an arm or disarm notification). A siren that changed is told to the arming service first, except for
+        /// <paramref name="statusReadFollows"/>: the connect pull applies its read to that partition's status next.
+        /// Returns the partitions that changed.
         /// </summary>
         private List<PartitionState> Publish(
             string sessionId,
@@ -554,7 +566,8 @@ namespace NeoHub.Services
             List<PartitionState> partitions,
             Dictionary<PartitionState, Visible> before,
             PartitionState? pulled,
-            ILogger log)
+            ILogger log,
+            PartitionState? statusReadFollows = null)
         {
             var c = session.Conditions;
             var labels = c.ActiveTroubles.Values.OrderBy(l => l, StringComparer.Ordinal).ToArray();
@@ -581,6 +594,8 @@ namespace NeoHub.Services
                     continue;
 
                 changed.Add(p);
+                if (values.SirenActive != old.Siren && !ReferenceEquals(p, statusReadFollows))
+                    _arming?.ApplySiren(sessionId, p, values.SirenActive);
                 if (ReferenceEquals(p, pulled))
                     continue;
                 if (flag != old.Troubles)

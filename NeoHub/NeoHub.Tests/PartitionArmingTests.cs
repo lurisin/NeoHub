@@ -113,18 +113,23 @@ public class PartitionArmingTests
         Assert.Equal(One("p1 pending entry:10:urgent"), s.StatusUpdates());
 
         // The delay expires: bell on, end of the entry delay and alarm memory, in the order of the captured packet.
+        // The bell gives Triggered in the same update as the siren, and the end of the delay does not undo it.
         time.Advance(10);
         await s.Bell("01-01-01-01-02-00-F0");
-        Assert.Equal(One("p1 pending entry:10:urgent siren"), s.StatusUpdates());
+        Assert.Equal(One("p1 triggered none siren"), s.StatusUpdates());
+        Assert.Equal(0, time.PendingTimers);
         await s.EntryDelay(EntryExpired);
-        Assert.Equal(One("p1 armed_home none siren"), s.StatusUpdates());
+        Assert.Equal(One("p1 triggered none siren"), s.StatusUpdates());
         await s.Memory("01-01-01");
-        Assert.Equal(One("p1 armed_home none siren memory"), s.StatusUpdates());
+        Assert.Equal(One("p1 triggered none siren memory"), s.StatusUpdates());
 
+        // The code is entered: bell off, then ready and disarm 0.3 s later. No armed status in between.
         time.Advance(3.5);
         await s.Bell("01-01-00-00-02-00-00");
-        Assert.Equal(One("p1 armed_home none memory"), s.StatusUpdates());
+        Assert.Equal(One("p1 triggered none memory"), s.StatusUpdates());
 
+        time.Advance(0.3);
+        Assert.Empty(s.StatusUpdates());
         await s.Ready(1);
         Assert.Equal(One("p1 disarmed none memory"), s.StatusUpdates());
         await s.ArmDisarm(1, ArmingMode.Disarm, ArmDisarmMethod.AccessCode, user: 7);

@@ -174,6 +174,12 @@ namespace NeoHub.Services.Models
         internal PartitionStatus? StatusBeforePending { get; set; }
 
         /// <summary>
+        /// The status the partition returns to when its siren stops without a disarm; set while <see cref="Status"/>
+        /// is <see cref="PartitionStatus.Triggered"/>.
+        /// </summary>
+        internal PartitionStatus? StatusBeforeAlarm { get; set; }
+
+        /// <summary>
         /// Whether the partition is armed in any way: armed, arming (exit delay), in its entry delay or in alarm.
         /// </summary>
         public bool IsArmed => Status is PartitionStatus.ArmedAway
