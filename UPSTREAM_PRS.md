@@ -80,6 +80,15 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `Keep an extra trouble read requested before the refresh has started` | Draft PR (section I) |
 | `Clear every partition when a status read ends troubles the panel named` | Draft PR (section I) |
 | `Update upstream PR drafts F, H and I after review` | Fork only, never submit |
+| `Decode the entry delay notification (0x0231)` | Draft PR (section J) |
+| `Report the entry delay as pending and keep arming until the panel names the mode` | Draft PR (section J) |
+| `README: exit and entry delays for WebSocket clients` | README part of section J |
+| `Tests: use DoesNotContain for the check that nothing was logged at Warning` | Draft PR (section J); squash into its second commit |
+| `Log arm and disarm notifications of the connect burst at Information` | Draft PR (section K) |
+| `Read the user labels after the connect pull` | Draft PR (section K) |
+| `Send arm and disarm events to WebSocket clients as arm_disarm` | Draft PR (section K) |
+| `README: arm and disarm events for WebSocket clients` | README part of section K |
+| `Add upstream PR drafts J and K` | Fork only, never submit |
 
 Section C is the research record for fire / auxiliary / panic activation (`ModuleControl_Activate_FAP`, 0x0908). It is now implemented, gated and experimental, as section H.
 Section D is a separate draft PR (command results, panel response codes, an 8 s bound on the panel's answer, partition ready state). It builds on section A.
@@ -88,6 +97,8 @@ Section F is a separate draft PR (an overlapping panel reconnect no longer loses
 Section G is a separate draft PR (texts for panel response and NACK codes, `code_kind` in `command_result`). It builds on section D.
 Section H is a separate draft PR (experimental FAP command, off unless enabled in the settings). It builds on sections D and G.
 Section I is a separate draft PR (trouble types, keypad alarms, siren and alarm memory). It builds on section E (trouble flag and re-reads) and uses section F's test helpers.
+Section J is a separate draft PR (the entry delay as `pending`, delay details for clients, and `arming` until the panel names the arm mode). It answers upstream issue #50. It builds on section I (the partition's siren and alarm memory, the status read rules, the tests' helpers).
+Section K is a separate draft PR (an `arm_disarm` event with the user the panel reports, and the user labels read at connect). It builds on section J only through shared files and test helpers.
 
 ---
 
@@ -953,3 +964,186 @@ On a real panel: two-byte CompactInts, several records in one 0x0823, state 02, 
 - [ ] Section E is merged upstream, or submitted first; section F's test helpers are available, or the tests are ported.
 - [ ] Decide whether to squash commits 5 and 7 into 1 and 3.
 - [ ] Check the PR text and tests for personal data (bytes only, no dates or times of the captures).
+
+---
+
+## J. The entry delay as `pending`, delay details, and `arming` until the panel names the mode
+
+- **Proposed title:** `Report the entry delay as "pending" and send the exit and entry delay to WebSocket clients`
+- **Answers:** upstream issue #50 (the partition never shows `pending` during the entry delay).
+- **Base branch:** `master`, after section I. The tests need the test project commit and the helpers of sections F
+  and I.
+- **Commits to cherry-pick, in this order:**
+  1. `Decode the entry delay notification (0x0231)`
+  2. `Report the entry delay as pending and keep arming until the panel names the mode`
+  3. `Tests: use DoesNotContain for the check that nothing was logged at Warning` (squash into 2)
+  4. `README: exit and entry delays for WebSocket clients`
+- **TLink is touched:** new public message class `NotificationEntryDelay` (0x0231, with `EntryDelay`). It keeps the
+  payload as received and parses it with a strict `TryParse`, like section I's messages. The command word is no
+  longer logged as an undecoded notification (section E).
+- **Inferred layout, not documented anywhere.** `[CompactInt partition][flags][CompactInt seconds]`, from three
+  messages of one PowerSeries Neo panel with a 45 s entry delay: `01-01-01-01-2D` when a delay door was opened while
+  armed, `01-01-03-01-0A` 35 s later, `01-01-00-01-00` when the delay expired and the alarm started. The panel sent
+  no 0x0231 when it was disarmed during the delay.
+- **How the flags are read, and why not with `ExitDelayFlags`.** The exit delay of the same panel sent 0x81, 0x85
+  and 0x00 for the same three moments (audible + active, then + urgency, then nothing). Read with that enum, the
+  entry delay's 01 would be "audible" and its 03 "audible + restarted", never "active" and never "urgency", which
+  fits nothing that was seen. So the entry delay has its own reading: flags 00 with 0 seconds is the end, anything else a
+  running delay; bit 02 is "last seconds" (it was set only in the 10 s message; the exit delay uses 04 for it);
+  bit 01 gets no name, because the captures cannot tell "active" from "audible". `delay_audible` is therefore `null`
+  for an entry delay.
+- **What changes in the status handling** (`PartitionArmingService`, new; the arm/disarm, exit delay, ready status
+  and connect pull handlers now call it):
+  - The status is stored. Before, `Arming` was derived from the clock while an exit delay's end time lay in the
+    future, and the stored status under it was whatever the last arm notification had set.
+  - `Arming` lasts from the first exit delay notification until the notification that names the arm mode after the
+    delay. An arm notification without a mode (`UserArm`) and the end of the exit delay set no armed status. On the
+    panel this was captured from, an Away arming that nobody left through ended as Stay: master reports
+    `ArmedAway` and, 2 ms later, `ArmedHome`; here it goes from `Arming` to `ArmedHome`.
+  - The panel sends its first arm notification a few milliseconds before the first exit delay notification, and in
+    one of the two captured sequences that first notification already named the mode. An arm notification with a
+    mode that arrives while the partition is not armed is therefore held for 250 ms (`ArmSettleTime`); the exit
+    delay that follows turns it into `Arming` with no armed status in between. **An arming with no exit delay shows
+    its armed status 250 ms later than on master.** A mode that arrives while the partition is already armed, or
+    during the entry delay, is applied at once.
+  - Bounded waits, each logged at Warning when it runs out: 2 s for the arm mode after the exit delay ended or after
+    a `UserArm` with no exit delay (then the last mode named since the partition was disarmed, else `ArmedAway`);
+    the seconds a delay last reported plus 10 s for its end (the exit delay then like the 2 s case, the entry delay
+    back to the armed status of before); 265 s for an entry delay known only from a status read.
+  - `Pending` starts with a 0x0231 of a running delay and remembers the armed status. It ends with a disarm, with
+    the 0x0231 that says the delay ended (back to the remembered status: the alarm that follows is section I's
+    `siren` and `alarm_memory`, not a status), or with any other status the panel reports.
+  - Connect pull: a status read with the entry delay bit gives `Pending` and keeps the armed bits as the status to
+    return to (master's `else if` chain lost them). A read with the exit delay bit alone still gives the armed
+    status of its bits, as on master, unless NeoHub is following that exit delay from notifications.
+  - Timers use an injected `TimeProvider`, so the tests move the clock themselves.
+- **Not done here:** `Triggered` is still set only from the status read's alarm bit, as on master. A clean pair of
+  "alarm started" and "alarm ended" events would need the zone alarm notification (0x0840) for the start and its
+  restore, or the bell going off, for the end; the captures show 0x0840 twice around the expiry of the entry delay
+  but its layout is not decoded yet.
+
+### PR body
+
+````markdown
+## Summary
+
+Answers #50.
+
+- **`pending`.** NeoHub decodes `Notification_Entry_Delay` (0x0231) and reports the partition as `pending` while the entry delay runs. It goes back to the armed status when the panel says the delay ended, to `disarmed` on a disarm, and to whatever other status the panel reports.
+- **Delay details.** Every partition in `full_state` and `partition_update` gains `"delay_type"` (`"exit"`, `"entry"` or `null`), `"delay_seconds"` (what the panel last reported, not a countdown), `"delay_urgent"` (last seconds) and `"delay_audible"` (exit delay only; `null` otherwise). A change of any of them alone sends a `partition_update`. New capability: `partition_delay`.
+- **`arming` until the panel names the mode.** The status is `arming` from the first exit delay message until the arm message that names the mode after the delay. Two short wrong statuses are gone: an armed status for some milliseconds before `arming`, and `armed_away` for 2 ms before `armed_home` when the panel turns an Away arming into Stay.
+
+## Behaviour changes to know about
+
+- An arming with no exit delay shows its armed status 250 ms later: the first arm message is held that long to see whether an exit delay follows.
+- `arming` is now a stored status and no longer follows NeoHub's clock. If the panel never reports the end of a delay or the arm mode, NeoHub ends the wait itself (2 s for the mode, the delay's seconds plus 10 s for its end) and logs a Warning.
+- Clients that already handle `pending` see it now; before, it could only come from a status read at connect.
+
+## Message layout (inferred)
+
+`[CompactInt partition][flags][CompactInt seconds]`, from three messages of one PowerSeries Neo panel (start, last 10 seconds, end). Flags 00 with 0 seconds is taken as the end, anything else as a running delay, bit 02 as "last seconds"; bit 01 is not given a meaning. The flags differ from the exit delay's. A payload that does not fit is logged at Information with its bytes and ignored.
+
+## Compatibility
+
+- Additive on the wire: four new fields per partition and one capability. Existing fields keep their meaning; `status` uses values clients already know.
+- The Home Assistant integration maps `pending` and `arming` already.
+
+## Test evidence
+
+xUnit tests on a clock the tests move:
+- the two captured sequences replayed message by message (Away from a keypad with a disarm during the entry delay; an arming with a code that the panel turns into Stay, with the entry delay left to expire), checking status and the four delay fields in every frame;
+- the 250 ms hold with and without an exit delay; a mode named while armed and during the entry delay; `UserArm` alone; an exit delay with no mode after it; delays whose end never comes; a disarm while each wait runs;
+- malformed 0x0231 payloads (empty, cut off, with a trailing byte), unknown partitions;
+- status reads with the armed, exit delay and entry delay bits, during and outside a delay; a reconnect with no delay active (full_state shows the armed status and no delay); timers dropped with the session.
+
+## Untested
+
+On a real panel: an entry delay while armed Stay with no entry delay or Night, a second delay door, a reconnect during a delay, more than one partition, and any flags other than 01, 03 and 00.
+````
+
+### Checklist for the owner before submitting
+
+- [ ] The owner has given an explicit OK to open this PR, and to mention it in issue #50.
+- [ ] Section I is merged upstream, or submitted first.
+- [ ] Decide whether the 250 ms hold is acceptable upstream, or should be a setting.
+- [ ] Check the PR text and tests for personal data (bytes only, no dates or times of the captures).
+
+---
+
+## K. Arm and disarm events with the user, for WebSocket clients
+
+- **Proposed title:** `Send arm and disarm events with the user number and name to WebSocket clients`
+- **Base branch:** `master`, after section J (shared files and test helpers only; the feature itself needs nothing
+  from J).
+- **Commits to cherry-pick, in this order:**
+  1. `Log arm and disarm notifications of the connect burst at Information`
+  2. `Read the user labels after the connect pull`
+  3. `Send arm and disarm events to WebSocket clients as arm_disarm`
+  4. `README: arm and disarm events for WebSocket clients`
+- **TLink is touched:** `ITv2Session` logs a `NotificationArmDisarm` of the initial burst (also inside a
+  `MultipleMessagePacket`) at Information instead of Debug. It is still discarded.
+- **What it does:**
+  - `ArmDisarmEventService` turns each `NotificationArmDisarm` of a ready session into an event; a handler of its
+    own (`ArmDisarmEventNotificationHandler`) feeds it and throws nothing, so the status handler is not affected.
+    `PanelWebSocketHandler` broadcasts it as `arm_disarm`.
+  - `action`: `Disarm` → `disarm`; `AwayArm`, `AwayArmWithNoEntryDelay` → `arm_away`; `StayArm`,
+    `StayArmWithNoEntryDelay` → `arm_home`; `NightArm`, `NightArmWithNoEntryDelay` → `arm_night`; `UserArm` →
+    `arm`; every other value → `other`. These are the modes the status handling names an armed status for; `mode`
+    carries the enum name for the rest.
+  - `method`: `AccessCode` → `access_code`, `FunctionKey` → `function_key`, 0 and undefined values → `null`.
+  - `user`: the user number, `null` for 0. On the panel this was captured from, an arm or a disarm with a code at a
+    keypad carried the number of that code's user (AccessCode; an arm in both of its messages, `UserArm` and then
+    the mode), a disarm by ITv2 command with a code carried it too (FunctionKey), and an arm by ITv2 command or
+    with a one-touch key at a keypad carried user 0.
+  - `user_label`: `SessionState.FindUserLabel`: the name the Users page shows when it has read the users, else the
+    label in the new `SessionState.UserLabels`, which is filled by every user label notification. After the connect
+    pull is complete (`Connected`, state sent to the clients), the handler sends the user label requests the Users
+    page sends first (4 labels per request, no access code). `IsInitialized` is set and `ConfigLock` released only
+    after this read, as they were after the pull before: answers to requests are matched by type, so the Users
+    page's own label read and the trouble re-reads must not run in between. Each request waits 5 s at most, the
+    first one that is not answered with labels ends the read, and so do 30 s in all. An event in those first seconds
+    has no name yet.
+  - Nothing is sent for the state the panel reports when it connects: the initial burst is discarded by the
+    session, and the status read is not a notification.
+- **Open points for upstream:**
+  - The label read adds one request per 4 users after every connect (about two dozen for a Neo with all its user
+    slots), 30 s at most. Meanwhile the session is not yet initialised (Users page, trouble re-reads) and its
+    lifecycle queue is busy, so a takeover's pull starts after it. On a panel with many more users 30 s do not read
+    all labels; a setting may be wanted.
+  - A label answer that comes after its 5 s wait is stored like any label notification. A request of the same type
+    that waits at that moment would take it as its own answer: requests are matched by type, as before.
+  - The message is broadcast for any partition number the panel names, as `keypad_alarm` is.
+
+### PR body
+
+````markdown
+## Summary
+
+- New WebSocket message for every arm or disarm the panel reports while the session is ready:
+  `{"type":"arm_disarm","session_id":"..","partition":1,"action":"disarm","mode":"Disarm","method":"access_code","user":7,"user_label":"Test User","time":"<UTC>"}`
+- `action` is `disarm`, `arm_away`, `arm_home`, `arm_night`, `arm` (an arm message that names no mode) or `other`; `mode` is the panel's arm mode by name; `method` is `access_code`, `function_key` or `null`; `user` is the user number the panel reported (`null` for user 0); `user_label` is that user's name or `null`.
+- New capability: `arm_disarm_events`. `partition_update`, `full_state` and the status handling are unchanged.
+- After the connect pull, NeoHub reads the user labels (the request the Users page already sends first; no access code is involved), so the names are known without opening the Users page. Label notifications keep them current. An event in the first seconds after a connect carries no name yet.
+- Arm and disarm messages of the panel's initial burst are logged at Information and, as before, discarded: a reconnect is never reported as an arm or a disarm.
+
+## Compatibility
+
+- Additive: one new message type and one capability. Clients that do not know `arm_disarm` ignore it; the Home Assistant integration up to 1.4.0 logs a Warning "Unknown message type" with the frame for each one and goes on.
+- The label read runs after the pull is complete, so clients get the state as soon as before. It sends one request per 4 users; each waits 5 s at most, the first one that is not answered ends the read, and the read ends after 30 s in any case. The Users page and the trouble re-reads start after it.
+- No access code is part of the message or of the log.
+
+## Test evidence
+
+xUnit tests with made-up user numbers and names: every arm mode and method mapping, also undefined values; exact frames for a keypad arming (two events), a disarm by command, user 0, a user without a name and an unknown partition; `partition_update` and `full_state` unchanged; the name lookup order, trimming and removal; label notifications; a connect to an armed panel and a reconnect to a disarmed one with a simulated panel (no event, labels read, the first live notification reported with its name); the pull complete and the state sent while the first label request still waits; a failed and a never answered label request; on a real `ITv2Session`, a label request that is not answered in time, its late answer stored as a notification and the next label request getting its own answer; the initial burst of a real `ITv2Session`, also inside a `MultipleMessagePacket`; a failing subscriber that does not stop the status handling.
+
+## Untested
+
+This build has not run on a real panel: the notifications it reports were read in the log of the build before it. Not seen on a panel: the label read after the connect pull (the same request works from the Users page), whether a panel sends an arm or disarm notification of its own right after the session is ready on a reconnect (it would be reported as an event), methods other than AccessCode and FunctionKey, and more than one partition.
+````
+
+### Checklist for the owner before submitting
+
+- [ ] The owner has given an explicit OK to open this PR.
+- [ ] Section J is merged upstream, or submitted first, or the commits are rebased without it.
+- [ ] Decide whether the label read at connect needs a limit or a setting upstream.
+- [ ] Check the PR text and tests for personal data (made-up user numbers and names only).
