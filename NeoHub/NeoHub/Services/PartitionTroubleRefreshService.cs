@@ -603,7 +603,8 @@ namespace NeoHub.Services
         /// <summary>
         /// Applies the read through <see cref="PartitionConditionsService"/>: only the trouble flag (and what derives from
         /// it), the siren and the alarm memory, announced (through TryUpdatePartition, which never recreates a removed
-        /// session) only when they changed.
+        /// session) only when they changed. A siren that the read turns on or off also changes the status of a partition
+        /// that is armed or in alarm (<see cref="PartitionArmingService.ApplySiren"/>); nothing else of the status is read.
         /// </summary>
         private void ApplyTroubles(SessionWorker worker, byte partition, ModulePartitionStatus.PartitionStatus2 status2, long requestedAt)
         {
