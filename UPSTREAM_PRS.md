@@ -978,6 +978,10 @@ On a real panel: two-byte CompactInts, several records in one 0x0823, state 02, 
   2. `Report the entry delay as pending and keep arming until the panel names the mode`
   3. `Tests: use DoesNotContain for the check that nothing was logged at Warning` (squash into 2)
   4. `README: exit and entry delays for WebSocket clients`
+  5. `Report Triggered while the siren of an armed partition sounds` (can be left out, with commit 6: nothing
+     before it depends on it; without it the alarm after an entry delay shows as `siren` and `alarm_memory` only,
+     and the status goes back to the armed one)
+  6. `README: the triggered status for WebSocket clients`
 - **TLink is touched:** new public message class `NotificationEntryDelay` (0x0231, with `EntryDelay`). It keeps the
   payload as received and parses it with a strict `TryParse`, like section I's messages. The command word is no
   longer logged as an undecoded notification (section E).
@@ -1011,16 +1015,34 @@ On a real panel: two-byte CompactInts, several records in one 0x0823, state 02, 
     the seconds a delay last reported plus 10 s for its end (the exit delay then like the 2 s case, the entry delay
     back to the armed status of before); 265 s for an entry delay known only from a status read.
   - `Pending` starts with a 0x0231 of a running delay and remembers the armed status. It ends with a disarm, with
-    the 0x0231 that says the delay ended (back to the remembered status: the alarm that follows is section I's
-    `siren` and `alarm_memory`, not a status), or with any other status the panel reports.
+    the siren (`Triggered`, next point), with the 0x0231 that says the delay ended while no siren sounds (back to
+    the remembered status), or with any other status the panel reports.
+  - `Triggered` (commit 5) follows section I's siren. When the siren of a partition that is armed or in its entry
+    delay turns on, the status is `Triggered` and the armed status is remembered; `PartitionConditionsService`
+    tells `PartitionArmingService` before it announces the partition, so one `partition_update` carries the siren
+    and the status. The captured expiry packet is bell on, 0x0840, 0x0231 with flags 00, 0x0840, alarm memory: the
+    bell gives `Triggered`, and the 0x0231 that follows does not undo it. It ends with a disarm or a ready status
+    (`Disarmed`), an arm notification that names a mode, or an exit delay. When the siren stops, the remembered
+    status is reported again 2 s later (`AlarmEndHold`), unless one of those arrived meanwhile: the panel sent the
+    bell "off" 0.3 s before the disarm that stopped it, and without the hold an armed status would show between
+    `Triggered` and `Disarmed`. An entry delay that starts during those 2 s gives `Pending` at once; a 0x0231 of
+    a running delay while the siren sounds changes nothing (the alarm outranks the delay, as in the status read).
+    A siren on a partition that is disarmed, `Arming` or `Unknown` does not change the status.
+  - Limits of that rule. It trusts the siren flag: a bell "off" that is missed leaves `Triggered` until an arm or
+    disarm or the next connect pull, like the flag itself; an alarm that does not sound the bell gives no
+    `Triggered`; and a bell that the panel sounds on an armed partition for anything else (none was seen in the
+    captured armings and disarmings) would give one. 0x0840 is still not decoded and not used.
   - Connect pull: a status read with the entry delay bit gives `Pending` and keeps the armed bits as the status to
     return to (master's `else if` chain lost them). A read with the exit delay bit alone still gives the armed
-    status of its bits, as on master, unless NeoHub is following that exit delay from notifications.
+    status of its bits, as on master, unless NeoHub is following that exit delay from notifications. The alarm bit
+    gives `Triggered`, as on master, and so does (commit 5) a set siren bit on a partition whose bits show it armed
+    or in its entry delay; for that the pull now applies the conditions of the read before the status. The armed
+    bits are remembered, so an alarm known from the pull ends like any other when its siren stops. What the alarm
+    bit does after the bell stopped while the partition stays armed was not captured: if the panel keeps it set, a
+    reconnect at that time gives `Triggered` again until an arm or disarm, as on master.
   - Timers use an injected `TimeProvider`, so the tests move the clock themselves.
-- **Not done here:** `Triggered` is still set only from the status read's alarm bit, as on master. A clean pair of
-  "alarm started" and "alarm ended" events would need the zone alarm notification (0x0840) for the start and its
-  restore, or the bell going off, for the end; the captures show 0x0840 twice around the expiry of the entry delay
-  but its layout is not decoded yet.
+- **Not done here:** the zone alarm notification (0x0840), which the captures show twice around the expiry of the
+  entry delay, is not decoded, so `Triggered` does not tell which zone, and an alarm with no bell is not seen.
 
 ### PR body
 
@@ -1032,12 +1054,15 @@ Answers #50.
 - **`pending`.** NeoHub decodes `Notification_Entry_Delay` (0x0231) and reports the partition as `pending` while the entry delay runs. It goes back to the armed status when the panel says the delay ended, to `disarmed` on a disarm, and to whatever other status the panel reports.
 - **Delay details.** Every partition in `full_state` and `partition_update` gains `"delay_type"` (`"exit"`, `"entry"` or `null`), `"delay_seconds"` (what the panel last reported, not a countdown), `"delay_urgent"` (last seconds) and `"delay_audible"` (exit delay only; `null` otherwise). A change of any of them alone sends a `partition_update`. New capability: `partition_delay`.
 - **`arming` until the panel names the mode.** The status is `arming` from the first exit delay message until the arm message that names the mode after the delay. Two short wrong statuses are gone: an armed status for some milliseconds before `arming`, and `armed_away` for 2 ms before `armed_home` when the panel turns an Away arming into Stay.
+- **`triggered` while the siren sounds.** When the siren of a partition that is armed or in its entry delay turns on (the bell notification or the siren bit of a status read), the status is `triggered`, in the same `partition_update` as `siren`. An entry delay that runs out goes `pending` → `triggered`. A disarm gives `disarmed`; when the siren stops with no disarm, the armed status of before comes back 2 s later.
 
 ## Behaviour changes to know about
 
 - An arming with no exit delay shows its armed status 250 ms later: the first arm message is held that long to see whether an exit delay follows.
 - `arming` is now a stored status and no longer follows NeoHub's clock. If the panel never reports the end of a delay or the arm mode, NeoHub ends the wait itself (2 s for the mode, the delay's seconds plus 10 s for its end) and logs a Warning.
 - Clients that already handle `pending` see it now; before, it could only come from a status read at connect.
+- Clients see `triggered` for a live alarm now; before, it could only come from the alarm bit of a status read at connect. A partition that is disarmed keeps its status when the siren sounds (a fire key, for example).
+- The connect pull applies the siren and alarm memory of a status read before the status, not after it.
 
 ## Message layout (inferred)
 
@@ -1054,11 +1079,12 @@ xUnit tests on a clock the tests move:
 - the two captured sequences replayed message by message (Away from a keypad with a disarm during the entry delay; an arming with a code that the panel turns into Stay, with the entry delay left to expire), checking status and the four delay fields in every frame;
 - the 250 ms hold with and without an exit delay; a mode named while armed and during the entry delay; `UserArm` alone; an exit delay with no mode after it; delays whose end never comes; a disarm while each wait runs;
 - malformed 0x0231 payloads (empty, cut off, with a trailing byte), unknown partitions;
-- status reads with the armed, exit delay and entry delay bits, during and outside a delay; a reconnect with no delay active (full_state shows the armed status and no delay); timers dropped with the session.
+- status reads with the armed, exit delay and entry delay bits, during and outside a delay; a reconnect with no delay active (full_state shows the armed status and no delay); timers dropped with the session;
+- `triggered`: the siren on a partition armed in each mode, in its entry delay, disarmed and arming; the end by a disarm, by an arm mode, by an exit delay and by the siren stopping (with the 2 s hold, a siren that sounds again within it, and an entry delay that starts within it); the arm or disarm applied before and after the siren is cleared; status reads with the alarm bit, the siren bit or both, on a fresh session and while an alarm is known; a connection whose pull reads the siren bit on an armed partition.
 
 ## Untested
 
-On a real panel: an entry delay while armed Stay with no entry delay or Night, a second delay door, a reconnect during a delay, more than one partition, and any flags other than 01, 03 and 00.
+On a real panel: an entry delay while armed Stay with no entry delay or Night, a second delay door, a reconnect during a delay, more than one partition, and any flags other than 01, 03 and 00. For `triggered`: only the expiry of an entry delay while armed Stay was captured (bell on, then bell off 0.3 s before the disarm), and it was replayed, not run again on the panel. Not seen at all: an alarm from an instant zone, the siren stopping at the bell time-out, a status read during or after an alarm, and whether the panel sounds the bell for anything that is not an alarm (a squawk on arming, a bell test).
 ````
 
 ### Checklist for the owner before submitting
@@ -1066,6 +1092,7 @@ On a real panel: an entry delay while armed Stay with no entry delay or Night, a
 - [ ] The owner has given an explicit OK to open this PR, and to mention it in issue #50.
 - [ ] Section I is merged upstream, or submitted first.
 - [ ] Decide whether the 250 ms hold is acceptable upstream, or should be a setting.
+- [ ] Decide whether `triggered` from the siren (commits 5 and 6) goes into this PR, into one of its own, or stays in the fork.
 - [ ] Check the PR text and tests for personal data (bytes only, no dates or times of the captures).
 
 ---
