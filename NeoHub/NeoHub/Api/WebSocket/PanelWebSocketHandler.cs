@@ -24,6 +24,7 @@ namespace NeoHub.Api.WebSocket
         private readonly ILogger<PanelWebSocketHandler> _logger;
         private readonly IFapCommandSettings? _fapSettings;
         private readonly PartitionConditionsService? _conditions;
+        private readonly ArmDisarmEventService? _armDisarmEvents;
         private readonly ConcurrentDictionary<System.Net.WebSockets.WebSocket, byte> _connectedClients = new();
 
         /// <summary>Without FAP settings: activate_fap is always refused and "fap" never advertised.</summary>
@@ -49,6 +50,7 @@ namespace NeoHub.Api.WebSocket
         {
         }
 
+        /// <summary>Without the arm/disarm event service: no arm_disarm messages.</summary>
         public PanelWebSocketHandler(
             IPanelStateService panelState,
             IPanelCommandService commandService,
@@ -57,6 +59,19 @@ namespace NeoHub.Api.WebSocket
             ILogger<PanelWebSocketHandler> logger,
             IFapCommandSettings? fapSettings,
             PartitionConditionsService? conditions)
+            : this(panelState, commandService, sessionManager, sessionMonitor, logger, fapSettings, conditions, armDisarmEvents: null)
+        {
+        }
+
+        public PanelWebSocketHandler(
+            IPanelStateService panelState,
+            IPanelCommandService commandService,
+            IITv2SessionManager sessionManager,
+            ISessionMonitor sessionMonitor,
+            ILogger<PanelWebSocketHandler> logger,
+            IFapCommandSettings? fapSettings,
+            PartitionConditionsService? conditions,
+            ArmDisarmEventService? armDisarmEvents)
         {
             _panelState = panelState;
             _commandService = commandService;
@@ -65,6 +80,7 @@ namespace NeoHub.Api.WebSocket
             _logger = logger;
             _fapSettings = fapSettings;
             _conditions = conditions;
+            _armDisarmEvents = armDisarmEvents;
 
             _logger.LogInformation("PanelWebSocketHandler initialized. Subscribed to state change events.");
 
@@ -76,6 +92,8 @@ namespace NeoHub.Api.WebSocket
                 _fapSettings.Changed += OnFapSettingChanged;
             if (_conditions is not null)
                 _conditions.KeypadAlarm += OnKeypadAlarm;
+            if (_armDisarmEvents is not null)
+                _armDisarmEvents.ArmDisarm += OnArmDisarm;
         }
 
         public async Task HandleConnectionAsync(HttpContext context)
@@ -529,7 +547,7 @@ namespace NeoHub.Api.WebSocket
         /// Sent in full_state so clients know which optional protocol features they can use, in this order. New
         /// capabilities are appended here; "fap" always comes last (<see cref="CurrentCapabilities"/>).
         /// </summary>
-        private static readonly string[] _capabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory", "partition_delay" };
+        private static readonly string[] _capabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory", "partition_delay", "arm_disarm_events" };
 
         /// <summary>Advertised, last, only while AllowFapCommands is on.</summary>
         internal const string FapCapability = "fap";
@@ -658,6 +676,31 @@ namespace NeoHub.Api.WebSocket
                 AlarmType = e.Alarm.AlarmType,
                 Code = e.Alarm.Code,
                 Time = FormatTime(e.Alarm.Time)
+            });
+        }
+
+        private void OnArmDisarm(object? sender, ArmDisarmEventArgs e)
+        {
+            var armDisarm = e.Event;
+            if (string.IsNullOrWhiteSpace(armDisarm.SessionId))
+            {
+                _logger.LogWarning("Ignoring arm/disarm event with empty sessionId");
+                return;
+            }
+
+            _logger.LogDebug("Broadcasting arm_disarm: Session={SessionId}, Partition={Partition}, Action={Action}, Mode={Mode}, Method={Method}, User={User}",
+                armDisarm.SessionId, armDisarm.Partition, armDisarm.Action, armDisarm.Mode, armDisarm.Method, armDisarm.User);
+
+            _ = BroadcastMessageAsync(new ArmDisarmMessage
+            {
+                SessionId = armDisarm.SessionId,
+                Partition = armDisarm.Partition,
+                Action = armDisarm.Action,
+                Mode = armDisarm.Mode,
+                Method = armDisarm.Method,
+                User = armDisarm.User,
+                UserLabel = armDisarm.UserLabel,
+                Time = FormatTime(armDisarm.Time)
             });
         }
 

@@ -21,6 +21,7 @@ namespace NeoHub.Api.WebSocket.Models
     [JsonDerivedType(typeof(ErrorMessage), "error")]
     [JsonDerivedType(typeof(CommandResultMessage), "command_result")]
     [JsonDerivedType(typeof(KeypadAlarmMessage), "keypad_alarm")]
+    [JsonDerivedType(typeof(ArmDisarmMessage), "arm_disarm")]
     public abstract record WebSocketMessage;
 
     #region Client → Server
@@ -180,6 +181,31 @@ namespace NeoHub.Api.WebSocket.Models
         public required string AlarmType { get; init; }
         /// <summary>The raw alarm type byte.</summary>
         public required int Code { get; init; }
+        /// <summary>When NeoHub received it: UTC, ISO 8601 with milliseconds, NeoHub's clock.</summary>
+        public required string Time { get; init; }
+    }
+
+    /// <summary>
+    /// The panel reported that a partition was armed or disarmed (Notification_Arming_Disarming), with the user it
+    /// named. Sent once for each notification the panel sends while the session is ready: an arming at a keypad with
+    /// a code gives "arm" and then the action of its mode. Nothing is sent for the state the panel reports when it
+    /// connects. The partition's status is not part of it and travels in partition_update; the order of the two is
+    /// not fixed. No access code is ever part of it.
+    /// </summary>
+    public record ArmDisarmMessage : WebSocketMessage
+    {
+        public required string SessionId { get; init; }
+        public required int Partition { get; init; }
+        /// <summary>"disarm", "arm_away", "arm_home", "arm_night", "arm" (no mode named) or "other".</summary>
+        public required string Action { get; init; }
+        /// <summary>The panel's arm mode by name, for example "StayArm" (a number when the mode has no name).</summary>
+        public required string Mode { get; init; }
+        /// <summary>"access_code", "function_key" or null.</summary>
+        public string? Method { get; init; }
+        /// <summary>The user number the panel reported, or null when it reported none (user 0).</summary>
+        public int? User { get; init; }
+        /// <summary>The name NeoHub knows for that user number, trimmed, or null.</summary>
+        public string? UserLabel { get; init; }
         /// <summary>When NeoHub received it: UTC, ISO 8601 with milliseconds, NeoHub's clock.</summary>
         public required string Time { get; init; }
     }

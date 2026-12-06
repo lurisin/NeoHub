@@ -25,7 +25,7 @@ internal sealed class TestHost : IAsyncDisposable
     public const string SessionId = "TESTSESSION";
 
     /// <summary>The capabilities full_state lists, in order, while FAP commands are off ("fap" follows when on).</summary>
-    public static readonly string[] BaseCapabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory", "partition_delay" };
+    public static readonly string[] BaseCapabilities = { "command_result", "partition_ready", "partition_troubles", "trouble_types", "keypad_alarms", "partition_siren_memory", "partition_delay", "arm_disarm_events" };
 
     private static readonly MethodInfo ProcessMessage =
         typeof(PanelWebSocketHandler).GetMethod("ProcessMessageAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -88,6 +88,7 @@ internal sealed class TestHost : IAsyncDisposable
         services.AddSingleton<PartitionConditionsService>();
         services.AddSingleton<TimeProvider>(time ?? TimeProvider.System);
         services.AddSingleton<PartitionArmingService>();
+        services.AddSingleton<ArmDisarmEventService>();
         services.AddSingleton(NullProxy.Create<IPanelConfigurationService>());
         services.AddSingleton<IITv2SessionManager, ITv2SessionManager>();
         services.AddSingleton<SessionMediator>();
