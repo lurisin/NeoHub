@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using NeoHub.Services.PanelConfiguration;
 
 namespace NeoHub.Services.Models
@@ -42,6 +43,40 @@ namespace NeoHub.Services.Models
         /// User slots and user-read operation state. Parallels <see cref="Configuration"/>.
         /// </summary>
         public PanelUserListState UserList { get; } = new();
+
+        /// <summary>
+        /// User labels by user number, trimmed, as the panel last sent them (label text notifications: the read at
+        /// the end of the connect pull, the read of the Users page, and any the panel sends by itself). Unlike
+        /// <see cref="UserList"/> it needs no master code and holds only names. Kept with this state: across a
+        /// takeover by a newer connection, not across a disconnect or a NeoHub restart.
+        /// </summary>
+        public ConcurrentDictionary<int, string> UserLabels { get; } = new();
+
+        /// <summary>Stores the label the panel sent for a user number; an empty label removes the entry.</summary>
+        public void SetUserLabel(int user, string? label)
+        {
+            var text = label?.Trim();
+            if (string.IsNullOrEmpty(text))
+                UserLabels.TryRemove(user, out _);
+            else
+                UserLabels[user] = text;
+        }
+
+        /// <summary>
+        /// The name of a user number: the one the Users page shows (<see cref="UserList"/>) when it has one, else the
+        /// label last read from the panel (<see cref="UserLabels"/>). Trimmed; null when there is none.
+        /// </summary>
+        public string? FindUserLabel(int user)
+        {
+            if (UserList.Users.TryGetValue(user, out var listed))
+            {
+                var shown = listed.UserLabel?.Trim();
+                if (!string.IsNullOrEmpty(shown))
+                    return shown;
+            }
+
+            return UserLabels.TryGetValue(user, out var label) ? label : null;
+        }
 
         /// <summary>
         /// Installer configuration data read via SectionRead.

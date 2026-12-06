@@ -20,6 +20,17 @@ internal sealed class FakePanel
     public ConcurrentDictionary<int, (byte S1, byte S2)> PartitionStatus { get; } =
         new(new Dictionary<int, (byte, byte)> { [1] = (0x02, 0x00), [2] = (0x02, 0x00) });
 
+    public int MaxUsers { get; set; } = 8;
+
+    /// <summary>User labels by user number, as the panel pads them; a user without an entry has a blank label.</summary>
+    public ConcurrentDictionary<int, string> UserLabels { get; } = new();
+
+    /// <summary>When set, user label requests that start at this user number or later fail.</summary>
+    public int? FailUserLabelsFrom { get; set; }
+
+    /// <summary>While set, user label requests wait for it before they are answered.</summary>
+    public TaskCompletionSource? HoldUserLabels { get; set; }
+
     /// <summary>CommandResponse code for each command type (default 0 = success).</summary>
     public ConcurrentDictionary<Type, byte> ResponseCodes { get; } = new();
 
@@ -50,7 +61,8 @@ internal sealed class FakePanel
         {
             return request.Request switch
             {
-                ConnectionSystemCapabilities => Ok(new ConnectionSystemCapabilities { MaxZones = MaxZones, MaxPartitions = MaxPartitions, MaxUsers = 8 }),
+                ConnectionSystemCapabilities => Ok(new ConnectionSystemCapabilities { MaxZones = MaxZones, MaxPartitions = MaxPartitions, MaxUsers = MaxUsers }),
+                NotificationLabelText { Collection: NotificationLabelText.LabelCollection.User } users => await UserLabelAnswer(users, ct),
                 NotificationLabelText labels => Ok(new NotificationLabelText { Collection = labels.Collection, Start = labels.Start, End = labels.End }),
                 ModuleZoneStatus => await HoldThen(HoldZoneStatus, ct, () => new ModuleZoneStatus
                 {
@@ -74,6 +86,24 @@ internal sealed class FakePanel
 
         var code = ResponseCodes.TryGetValue(type, out var c) ? c : (byte)0;
         return Ok(new CommandResponse { CommandSequence = sequence, ResponseCode = (CommandResponseCode)code });
+    }
+
+    private async Task<Result<IMessageData>> UserLabelAnswer(NotificationLabelText request, CancellationToken ct)
+    {
+        if (HoldUserLabels is { } hold)
+            await hold.Task.WaitAsync(ct);
+        if (FailUserLabelsFrom is { } from && request.Start >= from)
+            return Result<IMessageData>.Fail(TLinkErrorCode.PacketParseError, "no answer");
+
+        return Ok(new NotificationLabelText
+        {
+            Collection = request.Collection,
+            Start = request.Start,
+            End = request.End,
+            Labels = Enumerable.Range(request.Start, request.End - request.Start + 1)
+                .Select(n => UserLabels.TryGetValue(n, out var label) ? label : new string(' ', 28))
+                .ToArray(),
+        });
     }
 
     public ModulePartitionStatus PartitionStatusAnswer(int partition)

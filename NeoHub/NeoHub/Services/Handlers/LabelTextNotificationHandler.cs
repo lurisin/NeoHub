@@ -97,7 +97,8 @@ namespace NeoHub.Services.Handlers
         }
 
         /// <summary>
-        /// Applies user labels from NotificationLabelText.
+        /// Applies user labels from NotificationLabelText: to <see cref="SessionState.UserLabels"/> for every user
+        /// number in the message, and to the users the Users page has read.
         /// </summary>
         private void ApplyUserLabels(string sessionId, NotificationLabelText msg)
         {
@@ -113,12 +114,11 @@ namespace NeoHub.Services.Handlers
             {
                 int userIndex = msg.Start + i;
                 var label = msg.Labels[i]?.Trim();
+                session.SetUserLabel(userIndex, label);
+                applied++;
 
                 if (session.UserList.Users.TryGetValue(userIndex, out var state))
-                {
                     state.UserLabel = string.IsNullOrEmpty(label) ? null : label;
-                    applied++;
-                }
             }
 
             _logger.LogDebug(

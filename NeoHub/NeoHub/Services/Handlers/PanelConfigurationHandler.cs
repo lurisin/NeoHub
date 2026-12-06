@@ -76,6 +76,7 @@ namespace NeoHub.Services.Handlers
             // This prevents user-initiated operations from interleaving.
             await session.ConfigLock.WaitAsync(cancellationToken);
 
+            var usersToName = 0;
             try
             {
                 // ── 1. Capabilities ──
@@ -149,6 +150,7 @@ namespace NeoHub.Services.Handlers
                 _panelState.UpdateSession(sessionId, s => s.ConnectionPhase = ConnectionPhase.Connected);
                 _panelState.OnConfigurationComplete(sessionId);
                 _logger.LogInformation("Panel configuration pull complete");
+                usersToName = capabilities.MaxUsers;
             }
             catch (OperationCanceledException)
             {
@@ -162,8 +164,20 @@ namespace NeoHub.Services.Handlers
             {
                 // Also when the pull ended early: trouble details turn the flags on from now on.
                 _conditions.ConnectPullStatusDone(sessionId, conditionsSession, _logger);
-                _panelState.UpdateSession(sessionId, s => s.IsInitialized = true);
-                session.ConfigLock.Release();
+                try
+                {
+                    // Last, and only after a complete pull: the user labels. Clients have the state by now, so
+                    // they do not wait for this read. The session counts as initialised only after it, and
+                    // ConfigLock is held until then: the Users page (which sends the same requests, and answers
+                    // are matched by type) and the trouble refresh start once it is over, as they did before.
+                    if (usersToName > 0)
+                        await PullUserLabelsAsync(sessionId, session, usersToName);
+                }
+                finally
+                {
+                    _panelState.UpdateSession(sessionId, s => s.IsInitialized = true);
+                    session.ConfigLock.Release();
+                }
             }
         }
 
@@ -301,6 +315,79 @@ namespace NeoHub.Services.Handlers
             }
 
             _logger.LogInformation("Pulled partition labels");
+        }
+
+        /// <summary>How long one user label request waits for the panel's answer.</summary>
+        internal static readonly TimeSpan UserLabelAnswerTimeout = TimeSpan.FromSeconds(5);
+
+        /// <summary>How long the whole user label read may take; it ends before the request that would start later.</summary>
+        internal static readonly TimeSpan UserLabelReadLimit = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Reads the user labels, the names for arm and disarm events: the request the Users page sends before it
+        /// enters programming mode, so no access code is needed and no code is read. It runs after the pull is
+        /// complete and the clients have the state. Best effort: each request waits
+        /// <see cref="UserLabelAnswerTimeout"/> at most, the first one that is not answered with labels ends the
+        /// read, so does <see cref="UserLabelReadLimit"/>, and nothing is thrown. Users whose label was not read
+        /// have no name until the next read. A real session also publishes each answer as a notification, which
+        /// <see cref="LabelTextNotificationHandler"/> stores the same way.
+        /// </summary>
+        private async Task PullUserLabelsAsync(string sessionId, SessionState session, int maxUsers)
+        {
+            try
+            {
+                int read = 0;
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                for (int start = 1; start <= maxUsers; start += MaxLabelsPerRequest)
+                {
+                    int end = Math.Min(start + MaxLabelsPerRequest - 1, maxUsers);
+
+                    if (started.Elapsed > UserLabelReadLimit)
+                    {
+                        _logger.LogInformation(
+                            "User label read ended after {Seconds:0} s; users from {From} on have no name until the next read",
+                            started.Elapsed.TotalSeconds, start);
+                        break;
+                    }
+
+                    using var timeout = new CancellationTokenSource(UserLabelAnswerTimeout);
+                    var response = await _mediator.Send(new SessionCommand
+                    {
+                        SessionID = sessionId,
+                        MessageData = new CommandRequestMessage
+                        {
+                            Request = new NotificationLabelText { Collection = NotificationLabelText.LabelCollection.User, Start = start, End = end }
+                        },
+                        LogFailuresAtDebug = true
+                    }, timeout.Token);
+
+                    // The state this pull was for: after a disconnect there is none, or a new one with its own pull.
+                    if (!ReferenceEquals(_panelState.GetSession(sessionId), session))
+                        return;
+
+                    if (!response.Success
+                        || response.MessageData is not NotificationLabelText { Collection: NotificationLabelText.LabelCollection.User } labels)
+                    {
+                        _logger.LogInformation(
+                            "User labels {Start}-{End} were not read ({Reason}); users from {From} on have no name until the next read",
+                            start, end,
+                            timeout.IsCancellationRequested ? "no answer in time" : response.ErrorMessage ?? response.PanelNack ?? "unexpected answer",
+                            start);
+                        break;
+                    }
+
+                    for (int i = 0; i < labels.Labels.Length; i++)
+                        session.SetUserLabel(labels.Start + i, labels.Labels[i]);
+                    read = end;
+                }
+
+                _logger.LogInformation("Pulled user labels: {Named} of the first {Read} users have a name",
+                    session.UserLabels.Count(l => l.Key <= read), read);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogInformation(ex, "User labels not read");
+            }
         }
 
         private async Task PullPartitionStatusAsync(string sessionId, SessionState session, int maxPartitions, CancellationToken ct)
