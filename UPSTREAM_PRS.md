@@ -89,6 +89,11 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `Send arm and disarm events to WebSocket clients as arm_disarm` | Draft PR (section K) |
 | `README: arm and disarm events for WebSocket clients` | README part of section K |
 | `Add upstream PR drafts J and K` | Fork only, never submit |
+| `Report Triggered while the siren of an armed partition sounds` | Draft PR (section J); can be left out, see there |
+| `README: the triggered status for WebSocket clients` | README part of section J, with the commit above |
+| `UPSTREAM_PRS.md: Triggered from the siren in draft J` | Fork only, never submit |
+| `Say that the siren of a re-read can change the status` | Draft PR (section J); squash into `Report Triggered while the siren of an armed partition sounds` |
+| `UPSTREAM_PRS.md: list the Triggered commits` | Fork only, never submit |
 
 Section C is the research record for fire / auxiliary / panic activation (`ModuleControl_Activate_FAP`, 0x0908). It is now implemented, gated and experimental, as section H.
 Section D is a separate draft PR (command results, panel response codes, an 8 s bound on the panel's answer, partition ready state). It builds on section A.
@@ -97,7 +102,7 @@ Section F is a separate draft PR (an overlapping panel reconnect no longer loses
 Section G is a separate draft PR (texts for panel response and NACK codes, `code_kind` in `command_result`). It builds on section D.
 Section H is a separate draft PR (experimental FAP command, off unless enabled in the settings). It builds on sections D and G.
 Section I is a separate draft PR (trouble types, keypad alarms, siren and alarm memory). It builds on section E (trouble flag and re-reads) and uses section F's test helpers.
-Section J is a separate draft PR (the entry delay as `pending`, delay details for clients, and `arming` until the panel names the arm mode). It answers upstream issue #50. It builds on section I (the partition's siren and alarm memory, the status read rules, the tests' helpers).
+Section J is a separate draft PR (the entry delay as `pending`, delay details for clients, `arming` until the panel names the arm mode and, in two commits that can be left out, `triggered` while the siren of an armed partition sounds). It answers upstream issue #50. It builds on section I (the partition's siren and alarm memory, the status read rules, the tests' helpers).
 Section K is a separate draft PR (an `arm_disarm` event with the user the panel reports, and the user labels read at connect). It builds on section J only through shared files and test helpers.
 
 ---
@@ -978,10 +983,11 @@ On a real panel: two-byte CompactInts, several records in one 0x0823, state 02, 
   2. `Report the entry delay as pending and keep arming until the panel names the mode`
   3. `Tests: use DoesNotContain for the check that nothing was logged at Warning` (squash into 2)
   4. `README: exit and entry delays for WebSocket clients`
-  5. `Report Triggered while the siren of an armed partition sounds` (can be left out, with commit 6: nothing
-     before it depends on it; without it the alarm after an entry delay shows as `siren` and `alarm_memory` only,
-     and the status goes back to the armed one)
-  6. `README: the triggered status for WebSocket clients`
+  5. `Report Triggered while the siren of an armed partition sounds` (can be left out, with commits 6 and 7:
+     nothing before it depends on it; without it the alarm after an entry delay shows as `siren` and
+     `alarm_memory` only, and the status goes back to the armed one)
+  6. `Say that the siren of a re-read can change the status` (a comment; squash into 5)
+  7. `README: the triggered status for WebSocket clients`
 - **TLink is touched:** new public message class `NotificationEntryDelay` (0x0231, with `EntryDelay`). It keeps the
   payload as received and parses it with a strict `TryParse`, like section I's messages. The command word is no
   longer logged as an undecoded notification (section E).
@@ -1028,6 +1034,10 @@ On a real panel: two-byte CompactInts, several records in one 0x0823, state 02, 
     `Triggered` and `Disarmed`. An entry delay that starts during those 2 s gives `Pending` at once; a 0x0231 of
     a running delay while the siren sounds changes nothing (the alarm outranks the delay, as in the status read).
     A siren on a partition that is disarmed, `Arming` or `Unknown` does not change the status.
+  - The re-reads of section E are no longer status-neutral. Section E's notes say they write only the trouble flag
+    and leave `Status` alone; since section I they can also turn the siren on from the siren bit, and with commit 5
+    a siren they turn on gives `Triggered` on a partition that is armed or in its entry delay, and one they turn off
+    ends it after the hold. They still read nothing else of the status.
   - Limits of that rule. It trusts the siren flag: a bell "off" that is missed leaves `Triggered` until an arm or
     disarm or the next connect pull, like the flag itself; an alarm that does not sound the bell gives no
     `Triggered`; and a bell that the panel sounds on an armed partition for anything else (none was seen in the
@@ -1092,7 +1102,7 @@ On a real panel: an entry delay while armed Stay with no entry delay or Night, a
 - [ ] The owner has given an explicit OK to open this PR, and to mention it in issue #50.
 - [ ] Section I is merged upstream, or submitted first.
 - [ ] Decide whether the 250 ms hold is acceptable upstream, or should be a setting.
-- [ ] Decide whether `triggered` from the siren (commits 5 and 6) goes into this PR, into one of its own, or stays in the fork.
+- [ ] Decide whether `triggered` from the siren (commits 5 to 7) goes into this PR, into one of its own, or stays in the fork.
 - [ ] Check the PR text and tests for personal data (bytes only, no dates or times of the captures).
 
 ---
