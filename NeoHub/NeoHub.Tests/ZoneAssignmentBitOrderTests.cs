@@ -12,36 +12,8 @@ public class ZoneAssignmentBitOrderTests
 {
     private static readonly byte[] PanelBytes = { 0xFF, 0xFF, 0x1F, 0x03 };
 
-    /// <summary>The zones NeoHub 0.5.1 marks on partition 1 on the Panel Config page.</summary>
-    private static readonly int[] ZonesOnThePage = Zones((1, 16), (20, 24), (31, 32));
-
-    /// <summary>The zones on partition 1 when the lowest zone of each byte is in bit 0.</summary>
-    private static readonly int[] ZonesLowestBitFirst = Zones((1, 21), (25, 26));
-
-    [Fact]
-    public async Task Reproduction_the_unchanged_code_reads_the_zones_the_page_shows()
-    {
-        var section = await ReadFromPanel();
-
-        var (partition, zones) = Assert.Single(section.Items);
-        Assert.Equal(1, partition);
-        Assert.Equal(ZonesOnThePage, zones);
-    }
-
-    [Fact]
-    public async Task Reproduction_the_zones_on_the_page_encode_back_to_the_panel_bytes()
-    {
-        var section = new ZoneAssignmentSection(Capabilities);
-        var written = new List<(string Address, byte Value)>();
-
-        await section.WriteAsync((request, _) =>
-        {
-            written.Add((string.Join(",", request.SectionAddress), Assert.Single(request.SectionData)));
-            return Task.FromResult(new SectionResult(true));
-        }, 1, Enumerable.Range(1, 32).Select(z => ZonesOnThePage.Contains(z)).ToArray(), CancellationToken.None);
-
-        Assert.Equal(new[] { ("201,1", (byte)0xFF), ("201,2", (byte)0xFF), ("201,3", (byte)0x1F), ("201,4", (byte)0x03) }, written);
-    }
+    /// <summary>The zones on partition 1. Read from the highest bit, the same bytes gave 1-16, 20-24, 31 and 32.</summary>
+    private static readonly int[] PanelZones = Zones((1, 21), (25, 26));
 
     /// <summary>
     /// Section [200] is one byte; a read of four bytes that runs on into section [201] gives the Config column of the
@@ -69,7 +41,7 @@ public class ZoneAssignmentBitOrderTests
 
         var (partition, zones) = Assert.Single(section.Items);
         Assert.Equal(1, partition);
-        Assert.Equal(ZonesLowestBitFirst, zones);
+        Assert.Equal(PanelZones, zones);
     }
 
     private static PanelCapabilities Capabilities => new()
