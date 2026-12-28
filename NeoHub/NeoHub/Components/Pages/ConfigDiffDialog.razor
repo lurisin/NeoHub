@@ -99,38 +99,13 @@
                 SessionId, InstallerCode, readWrite: true,
                 async () =>
                 {
+                    var read = ConfigService.CreateReadDelegate(SessionId);
                     var send = ConfigService.CreateWriteDelegate(SessionId);
-                    int written = 0;
-                    int failed = 0;
-
-                    for (int s = 0; s < CurrentConfig.AllSections.Count; s++)
-                    {
-                        var curSection = CurrentConfig.AllSections[s];
-                        var newSection = IncomingConfig.AllSections[s];
-
-                        if (!curSection.IsSupported || curSection.DisplayName != newSection.DisplayName)
-                            continue;
-
-                        for (int i = 1; i <= Math.Min(curSection.MaxItems, newSection.MaxItems); i++)
-                        {
-                            var curBytes = curSection.ExportItem(i);
-                            var newBytes = newSection.ExportItem(i);
-
-                            if (curBytes.AsSpan().SequenceEqual(newBytes))
-                                continue;
-
-                            curSection.ImportItem(i, newBytes);
-                            var writeResult = await curSection.WriteItemAsync(send, i, CancellationToken.None);
-
-                            if (writeResult.Success)
-                                written++;
-                            else
-                                failed++;
-                        }
-                    }
+                    var (written, failed, firstError) = await PanelConfigDiffWriter.WriteAsync(
+                        CurrentConfig, IncomingConfig, read, send, CancellationToken.None);
 
                     return failed > 0
-                        ? new SectionResult(false, $"{written} written, {failed} failed")
+                        ? new SectionResult(false, $"{written} written, {failed} failed. {firstError}")
                         : new SectionResult(true);
                 },
                 CancellationToken.None);

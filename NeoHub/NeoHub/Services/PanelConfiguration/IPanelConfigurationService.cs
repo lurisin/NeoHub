@@ -45,6 +45,12 @@ public interface IPanelConfigurationService
         Func<Task<SectionResult>> operation, CancellationToken ct);
 
     /// <summary>
+    /// Creates a <see cref="SendSectionRead"/> delegate bound to the specified session.
+    /// Must be called within an active config mode session.
+    /// </summary>
+    SendSectionRead CreateReadDelegate(string sessionId);
+
+    /// <summary>
     /// Creates a <see cref="SendSectionWrite"/> delegate bound to the specified session.
     /// The delegate sends a <see cref="SectionWrite"/> via the mediator and returns the result.
     /// Must be called within an active config mode session.

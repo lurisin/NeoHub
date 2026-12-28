@@ -153,7 +153,8 @@
 
                     if (_enabled != _origEnabled)
                     {
-                        var r = await Config.PartitionEnables.WriteAsync(send, PartitionNumber, _enabled, CancellationToken.None);
+                        var read = ConfigService.CreateReadDelegate(SessionId);
+                        var r = await Config.PartitionEnables.WriteCheckedAsync(read, send, PartitionNumber, _enabled, CancellationToken.None);
                         if (!r.Success) errors.Add($"Enable: {r.ErrorMessage}");
                     }
 

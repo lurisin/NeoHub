@@ -32,7 +32,7 @@ public class PanelConfigurationService : IPanelConfigurationService
         {
             return await ExecuteInConfigModeAsync(sessionId, installerCode, readWrite: false, async () =>
             {
-                await ReadSectionsAsync(sessionId, CreateSendDelegate(sessionId), ct);
+                await ReadSectionsAsync(sessionId, CreateReadDelegate(sessionId), ct);
                 return new SectionResult(true);
             }, ct);
         }
@@ -81,7 +81,7 @@ public class PanelConfigurationService : IPanelConfigurationService
         _logger.LogInformation("Panel configuration read complete");
     }
 
-    private SendSectionRead CreateSendDelegate(string sessionId) =>
+    public SendSectionRead CreateReadDelegate(string sessionId) =>
         async (request, token) =>
         {
             var response = await _mediator.Send(new SessionCommand
@@ -191,6 +191,9 @@ public class PanelConfigurationService : IPanelConfigurationService
                 SessionID = sessionId,
                 MessageData = request
             }, token);
+
+            if (response.PanelNack is not null)
+                return new SectionResult(false, $"Refused by the panel interface (NACK: {response.PanelNack})");
 
             return response.Success
                 ? new SectionResult(true)

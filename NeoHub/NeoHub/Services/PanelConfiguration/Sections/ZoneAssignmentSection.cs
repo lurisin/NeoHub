@@ -113,6 +113,7 @@ public class ZoneAssignmentSection : IConfigSection
     {
         int maxZones = _capabilities.MaxZones;
         var data = EncodeZones(zones, maxZones);
+        int partIndex = partition - 1;
 
         for (int byteIdx = 0; byteIdx < data.Length; byteIdx++)
         {
@@ -125,13 +126,13 @@ public class ZoneAssignmentSection : IConfigSection
 
             if (!result.Success)
                 return result;
-        }
 
-        int partIndex = partition - 1;
-        for (int z = 0; z < Math.Min(zones.Length, maxZones); z++)
-        {
-            if (partIndex < _assignments.GetLength(0) && z < _assignments.GetLength(1))
-                _assignments[partIndex, z] = zones[z];
+            // Byte by byte: when a later one is refused, the panel already has this one.
+            for (int z = byteIdx * 8; z < Math.Min(byteIdx * 8 + 8, Math.Min(zones.Length, maxZones)); z++)
+            {
+                if (partIndex < _assignments.GetLength(0) && z < _assignments.GetLength(1))
+                    _assignments[partIndex, z] = zones[z];
+            }
         }
 
         return new(true);

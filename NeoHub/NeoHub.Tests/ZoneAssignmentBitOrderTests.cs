@@ -105,16 +105,20 @@ public class ZoneAssignmentBitOrderTests
         Assert.Equal(maps.Take(4), section.ExportItem(1));
     }
 
-    [Fact]
-    public async Task A_write_the_panel_refuses_stops_and_changes_nothing_in_NeoHub()
+    /// <summary>The panel takes a zone map byte by byte: NeoHub holds the bytes the panel accepted, and no others.</summary>
+    [Theory]
+    [InlineData(1, new byte[] { 0xFF, 0xFF, 0x1F, 0x03 })]
+    [InlineData(3, new byte[] { 0x00, 0x00, 0x1F, 0x03 })]
+    public async Task A_write_the_panel_refuses_part_way_stops_there(int refusedByte, byte[] expected)
     {
-        var panel = new ProgrammingMemory(0x01, PanelBytes) { Refuse = _ => true };
+        var panel = new ProgrammingMemory(0x01, PanelBytes) { Refuse = w => w.SectionAddress[1] == refusedByte };
         var section = (await panel.ReadConfigurationAsync()).ZoneAssignments;
 
         Assert.False((await section.WriteAsync(panel.Write, 1, new bool[32], CancellationToken.None)).Success);
 
-        Assert.Equal(new[] { "201,1=00" }, panel.Writes);
-        Assert.Equal(PanelZones, Assert.Single(section.Items).Zones);
+        Assert.Equal(refusedByte, panel.Writes.Count);
+        Assert.Equal(expected, panel.ZoneMaps[..4]);
+        Assert.Equal(expected, section.ExportItem(1));
     }
 
     private static PanelCapabilities Capabilities => new()

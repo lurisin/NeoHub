@@ -13,6 +13,9 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
 {
     private static readonly ushort[] MaskAddress = [200, 1];
 
+    private static readonly SectionResult MaskNotRead =
+        new(false, "Read Partition Enable [200] from the panel before changing it");
+
     /// <summary>The mask byte as last read from (or written to) the panel; null until read.</summary>
     private byte? _mask;
 
@@ -41,6 +44,25 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
         => ReadAllAsync(send, ct);
 
     /// <summary>
+    /// <see cref="WriteAsync"/>, after the mask was read again and is still the one held here. A write sends the whole
+    /// byte, so when a partition was changed elsewhere since the last read (keypad, another browser tab), it would
+    /// change that partition back.
+    /// </summary>
+    public async Task<SectionResult> WriteCheckedAsync(
+        SendSectionRead read, SendSectionWrite send, int item, PartitionEnable value, CancellationToken ct)
+    {
+        if (_mask is not byte mask) return MaskNotRead;
+
+        var response = await read(new SectionRead { SectionAddress = MaskAddress }, ct);
+        if (response?.SectionData is not { Length: > 0 } data)
+            return new SectionResult(false, "The panel did not answer the read of Partition Enable [200], so it was not changed");
+
+        return data[0] == mask
+            ? await WriteAsync(send, item, value, ct)
+            : new SectionResult(false, "Partition Enable [200] was changed since it was read. Read the panel again before changing it");
+    }
+
+    /// <summary>
     /// Read-modify-write of the mask: only this partition's bit changes, so bits for
     /// partitions NeoHub does not track are kept as the panel had them.
     /// </summary>
@@ -48,7 +70,7 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
         SendSectionWrite send, int item, PartitionEnable value, CancellationToken ct)
     {
         if (_mask is not byte mask || item < 1 || item > Math.Min(MaxItems, 8))
-            return new SectionResult(false, "Read Partition Enable [200] from the panel before changing it");
+            return MaskNotRead;
 
         byte bit = (byte)(1 << (item - 1));
         byte newMask = value == PartitionEnable.Enabled ? (byte)(mask | bit) : (byte)(mask & ~bit);
