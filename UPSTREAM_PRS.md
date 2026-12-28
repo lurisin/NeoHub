@@ -50,7 +50,7 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `Log the first unexpected trouble refresh error at Warning` | Draft PR (section E) |
 | `Explain why the trouble refresh also checks ConfigLock` | Draft PR (section E) |
 | `Update upstream PR draft E after the second review` | Fork only, never submit |
-| `Add an xUnit test project for NeoHub and DSC.TLink` | Optional; the tests of sections F, G, H and I need it (upstream has no test project) |
+| `Add an xUnit test project for NeoHub and DSC.TLink` | Optional; the tests of sections F, G, H and I need it (upstream has its own test project since PR #65, so this commit conflicts with it) |
 | `Make closing an ITv2Session idempotent and add AbandonAsync` | Draft PR (section F) |
 | `Let the newest panel connection take over its session id` | Draft PR (section F) |
 | `Add English texts for panel response and NACK codes` | Draft PR (section G) |
@@ -94,6 +94,14 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `UPSTREAM_PRS.md: Triggered from the siren in draft J` | Fork only, never submit |
 | `Say that the siren of a re-read can change the status` | Draft PR (section J); squash into `Report Triggered while the siren of an armed partition sounds` |
 | `UPSTREAM_PRS.md: list the Triggered commits` | Fork only, never submit |
+| `Add tests that reproduce the zone map bit order problem` | Fork only: upstream has the fix and its own tests |
+| `Fix zone assignment bitmaps read and written MSB-first (upstream issue 56)` | Upstream PR #65 (e267cbe), carried; this fork keeps its own test project |
+| `Size zone assignment table up front so unread sections do not crash` | Upstream PR #65 (cd745b8), carried unchanged |
+| `Test zone map edits, round trips and files saved by 0.5.1` | Fork only: more tests for upstream PR #65 |
+| `Read and write Partition Enable [200] as one bitmask byte (upstream issue 63)` | Upstream PR #68 (2072aa1), carried unchanged apart from one test of this fork |
+| `Do not enable partitions from an old file, and refuse one without a section` | No draft yet. Upstream `master` (e1c6eb4) has both problems: a file saved before PR #68 loads with unused partitions enabled, and a file without the zone map loads as an empty one |
+| `Do not lose a refused write, and check the partition mask before changing it` | No draft yet. Upstream `master` (e1c6eb4) has the same write path |
+| `UPSTREAM_PRS.md: list the zone map and partition mask commits` | Fork only, never submit |
 
 Section C is the research record for fire / auxiliary / panic activation (`ModuleControl_Activate_FAP`, 0x0908). It is now implemented, gated and experimental, as section H.
 Section D is a separate draft PR (command results, panel response codes, an 8 s bound on the panel's answer, partition ready state). It builds on section A.
