@@ -8,8 +8,8 @@ internal static class PanelConfigDiffWriter
     /// <summary>
     /// Writes each item of <paramref name="incoming"/> that differs from <paramref name="current"/>, which then holds
     /// what the panel accepted, also of an item that was refused or accepted only in part. So the page does not show a
-    /// refused change as done, and another attempt, or loading a backup, finds the difference. The partition mask and
-    /// the zone maps are checked first (<see cref="PanelSave"/>).
+    /// refused change as done, and another attempt, or loading a backup, finds the difference. All of it is checked
+    /// first (<see cref="PanelSave"/>): the panel must have the values that the list of changes showed.
     /// </summary>
     public static Task<SectionResult> WriteAsync(
         PanelConfigurationState current, PanelConfigurationState incoming,
@@ -35,13 +35,13 @@ internal static class PanelConfigDiffWriter
             if (curSection is ZoneAssignmentSection maps)
             {
                 AddPartitionEnables(save, current, incoming, PartitionEnable.Enabled, read, send, ct);
-                AddZoneMaps(save, maps, changed.Select(i => (i, maps.Merge(i, newSection.ExportItem(i)))).ToList(), read, send, ct);
+                AddZoneMaps(save, current, maps, changed.Select(i => (i, maps.Merge(i, newSection.ExportItem(i)))).ToList(), read, send, ct);
                 AddPartitionEnables(save, current, incoming, PartitionEnable.Disabled, read, send, ct);
                 continue;
             }
 
             foreach (int i in changed)
-                save.Add($"{curSection.DisplayName} {i}", null, () => WriteItemAsync(curSection, newSection, i, send, ct));
+                save.Add($"{curSection.DisplayName} {i}", () => curSection.CheckItemAsync(read, i, ct), () => WriteItemAsync(curSection, newSection, i, send, ct));
         }
 
         return save.RunAsync();
@@ -58,17 +58,18 @@ internal static class PanelConfigDiffWriter
         {
             int item = i;
             if (wanted[item] == value && mask[item] != value)
-                save.Add($"{mask.DisplayName} {item}", () => mask.CheckAsync(read, item, mask[item], ct),
+                save.Add($"{mask.DisplayName} {item}", () => mask.CheckItemAsync(read, item, ct),
                     () => mask.WriteAsync(send, item, value, ct), chained: true);
         }
     }
 
     /// <summary>
     /// Adds zones everywhere before it takes any off, so that a zone that moves is always on a partition. A map that
-    /// both gains and loses zones is therefore written twice.
+    /// both gains and loses zones is therefore written twice. When zones are taken off, the other partitions and the
+    /// partition mask are checked too: such a zone must still be on the partition it has left, and that one enabled.
     /// </summary>
     private static void AddZoneMaps(
-        PanelSave save, ZoneAssignmentSection maps, List<(int Partition, bool[] Zones)> changed,
+        PanelSave save, PanelConfigurationState current, ZoneAssignmentSection maps, List<(int Partition, bool[] Zones)> changed,
         SendSectionRead read, SendSectionWrite send, CancellationToken ct)
     {
         var gains = new List<(int Partition, bool[] Zones, string Name)>();
@@ -83,12 +84,18 @@ internal static class PanelConfigDiffWriter
             if (loss) losses.Add((partition, zones, gain ? $"{name} (zones taken off)" : name));
         }
 
+        var takenOff = losses.SelectMany(l => maps.GetZones(l.Partition).Select((on, z) => on && !l.Zones[z] ? z + 1 : 0))
+            .Where(zone => zone > 0).ToList();
+        foreach (int other in Enumerable.Range(1, maps.MaxItems).Except(changed.Select(c => c.Partition)))
+            save.AddCheck($"{maps.DisplayName} {other}", () => maps.CheckAsync(read, other, maps.GetZones(other), ct, takenOff));
+        if (takenOff.Count > 0)
+            save.AddCheck("Partitions", () => current.PartitionEnables.CheckItemAsync(read, 1, ct));
+
         var isChecked = new HashSet<int>();
         foreach (var (partition, zones, name) in gains.Concat(losses))
         {
-            var held = maps.GetZones(partition);
             save.Add(name,
-                isChecked.Add(partition) ? () => maps.CheckAsync(read, partition, held, ct) : null,
+                isChecked.Add(partition) ? () => maps.CheckItemAsync(read, partition, ct) : null,
                 () => maps.WriteAsync(send, partition, zones, ct), chained: true);
         }
     }

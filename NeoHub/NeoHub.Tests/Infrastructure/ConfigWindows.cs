@@ -227,6 +227,9 @@ internal sealed class ConfigWindows : IAsyncDisposable
         public Task SaveAsync() => PressAsync(Component is ConfigDiffDialog ? "ApplyAsync" : "SaveAsync");
         public Task CancelAsync() => PressAsync("Cancel");
 
+        /// <summary>Until the page has dealt with what the window handed to it.</summary>
+        public Task ClosedAsync() => page.WaitAsync(TimeSpan.FromSeconds(10));
+
         public async Task PreviewAsync()
         {
             await renderer.Dispatcher.InvokeAsync(() => Component.GetType().GetMethod("PreviewOnly", Private)!.Invoke(Component, null));

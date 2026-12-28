@@ -160,6 +160,85 @@ public class PanelConfigWindowTests
         Assert.Equal("202,1=00 202,2=00 202,3=08 202,4=00 201,1=FF 201,2=FF 201,3=17 201,4=03", Sent(windows));
     }
 
+    /// <summary>
+    /// The window shows zone 5 on partitions 1 and 2 and the user takes it off 1. Meanwhile it was taken off 2, in
+    /// another tab or at the keypad: it would be left on no partition, with "Zone 5 saved".
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_zone_is_not_taken_off_when_it_is_no_longer_on_the_partition_it_should_stay_on(bool keypad)
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        await SaveAsync(windows, 5, w => SetPartition(w, 2, true));
+        var window = await windows.OpenZoneAsync(5);
+        if (keypad) windows.Memory.ZoneMaps = Map.Concat(new byte[12]).ToArray();
+        else await SaveAsync(windows, 5, w => SetPartition(w, 2, false));
+        windows.Writes.Clear();
+
+        SetPartition(window, 1, false);
+        await window.SaveAsync();
+
+        Assert.Contains("Nothing was written. Partition 2: Zone Assignment [202] on the panel is not what NeoHub shows", window.Failure);
+        Assert.Empty(windows.Writes);
+    }
+
+    /// <summary>The page shows partition 2 as enabled, but it was disabled at the keypad since.</summary>
+    [Fact]
+    public async Task A_zone_is_not_moved_to_a_partition_that_was_disabled_since_the_read()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Memory.Mask = 0x03;
+        await windows.ReadPanelAsync();
+        windows.Memory.Mask = 0x01;
+
+        var failure = await SaveAsync(windows, 5, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); });
+
+        Assert.Contains("Nothing was written. Partitions: Partition Enable [200] on the panel is not what NeoHub shows", failure);
+        Assert.Empty(windows.Writes);
+    }
+
+    /// <summary>Another tab has moved zone 5 from partition 1 to 2. Moved to partition 3 from the old window, it would be on 2 and 3.</summary>
+    [Fact]
+    public async Task A_zone_that_another_window_has_moved_is_not_moved_again()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenZoneAsync(5);
+        await SaveAsync(windows, 5, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); });
+        windows.Writes.Clear();
+
+        SetPartition(window, 1, false);
+        SetPartition(window, 3, true);
+        await window.SaveAsync();
+
+        Assert.Contains("Nothing was written. ", window.Failure);
+        Assert.Empty(windows.Writes);
+    }
+
+    /// <summary>The panel refuses the zones, so the partition stays enabled with them.</summary>
+    [Fact]
+    public async Task A_partition_is_disabled_after_its_zones_are_changed_and_enabled_before()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Refuse = m => m is SectionWrite { SectionAddress: [201, 1] };
+        await SavePartitionAsync(PartitionEnable.Disabled, 1, []);
+        Assert.Equal("201,1=00", Sent(windows));
+
+        windows.Refuse = _ => false;
+        windows.Writes.Clear();
+        await SavePartitionAsync(PartitionEnable.Disabled, 1, []);
+        await SavePartitionAsync(PartitionEnable.Enabled, 1, [1]);
+        Assert.Equal("201,1=00 201,2=00 201,3=00 201,4=00 200,1=00 200,1=01 201,1=01 201,2=00 201,3=00 201,4=00", Sent(windows));
+
+        async Task SavePartitionAsync(PartitionEnable enabled, int partition, int[] zones)
+        {
+            var window = await windows.OpenPartitionAsync(partition);
+            window.Set("_enabled", enabled);
+            window.Set("_assignedZones", Enumerable.Range(1, 32).Select(zones.Contains).ToArray());
+            await window.SaveAsync();
+        }
+    }
+
     /// <summary>One change is refused, one is made: the page says which.</summary>
     [Fact]
     public async Task A_save_that_failed_in_part_says_what_was_written()
@@ -466,20 +545,34 @@ public class PanelConfigWindowTests
         Assert.False((await windows.Service.CreateWriteDelegate("ANOTHER")(new SectionWrite { SectionAddress = [1, 5], SectionData = [4] }, CancellationToken.None)).Success);
     }
 
-    [Fact]
-    public async Task A_write_during_which_the_connection_ends_is_not_confirmed()
+    /// <summary>
+    /// When the session is gone before the save ends, for which the delay is, the page has no configuration to show any
+    /// more. It must show the failure all the same.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 200)]
+    [InlineData(true, 0)]
+    [InlineData(true, 200)]
+    public async Task A_write_during_which_the_connection_ends_is_not_confirmed(bool partition, int disposeDelay)
     {
         await using var windows = await ConfigWindows.StartAsync();
         var config = windows.Config;
-        var window = await windows.OpenZoneAsync(5);
-        window.Set("_definition", ZoneDefinition.Interior);
+        windows.Session.DisposeDelayMs = disposeDelay;
+        var window = partition ? await windows.OpenPartitionAsync(1) : await windows.OpenZoneAsync(5);
+        window.Set(partition ? "_label" : "_line1", "Home");
         windows.Silent = m => m is SectionWrite;
-        windows.Before = async m => { if (m is SectionWrite) await windows.Session.DisposeAsync(); };
+        windows.Before = m => { if (m is SectionWrite) windows.Session.EndConnection(); return Task.CompletedTask; };
 
         await window.SaveAsync();
+        await window.ClosedAsync();
 
-        Assert.Contains("did not confirm the change of section [001]", window.Failure);
-        Assert.Contains("[001]", config.NotFromPanel);
+        Assert.Contains("did not confirm the change of section [000]", window.Failure);
+        Assert.Contains("[000]", config.NotFromPanel);
+        Assert.True(await TestHost.WaitUntil(() => windows.State is null));
+        var page = await windows.PageAsync();
+        if (disposeDelay > 0) Assert.Contains("Waiting for configuration data", page);
+        Assert.Contains("did not confirm the change of section [000]", page);
     }
 
     /// <summary>
@@ -600,6 +693,23 @@ public class PanelConfigWindowTests
 
         Assert.Matches(@"^Zone Definition 6: Refused by .*\. Written: Zone Definition 7$", window.Failure);
         Assert.Equal(6, Assert.Single(window.Get<IReadOnlyList<ConfigDiffEntry>>("_diffs")).ItemNumber);
+    }
+
+    /// <summary>The list showed the old values. One of them was changed at the keypad since.</summary>
+    [Fact]
+    public async Task A_file_is_not_written_over_a_value_that_the_list_did_not_show()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var file = Backup(windows);
+        file.ZoneDefinitions[5] = ZoneDefinition.Interior;
+        file.ZoneLabels[6] = "Hall";
+        var diff = await windows.OpenDiffAsync(file);
+        windows.Replace = m => m is SectionRead { SectionAddress: [1, 5] } ? new SectionReadResponse { SectionAddress = [1, 5], SectionData = [7] } : null;
+
+        await diff.SaveAsync();
+
+        Assert.Contains("Nothing was written. Zone Definition 5: Zone Definition [001][005] on the panel is not what NeoHub shows", diff.Failure);
+        Assert.Empty(windows.Writes);
     }
 
     // ── The page ──

@@ -9,13 +9,16 @@ namespace NeoHub.Services.PanelConfiguration;
 /// </summary>
 internal sealed class PanelSave
 {
-    private sealed record Step(string Name, Func<Task<SectionResult?>>? Check, Func<Task<SectionResult>> Write, bool Chained);
+    private sealed record Step(string Name, Func<Task<SectionResult?>>? Check, Func<Task<SectionResult>>? Write, bool Chained);
 
     private readonly List<Step> _steps = [];
 
     /// <param name="check">Null when the write may be made, else the refusal.</param>
     public void Add(string name, Func<Task<SectionResult?>>? check, Func<Task<SectionResult>> write, bool chained = false) =>
         _steps.Add(new Step(name, check, write, chained));
+
+    /// <summary>For a value that the save does not write, but that the user went by.</summary>
+    public void AddCheck(string name, Func<Task<SectionResult?>> check) => _steps.Add(new Step(name, check, null, false));
 
     public async Task<SectionResult> RunAsync()
     {
@@ -39,6 +42,7 @@ internal sealed class PanelSave
         bool chainBroken = false;
         foreach (var step in _steps)
         {
+            if (step.Write is null) continue;
             if (step.Chained && chainBroken)
             {
                 left.Add(step.Name);

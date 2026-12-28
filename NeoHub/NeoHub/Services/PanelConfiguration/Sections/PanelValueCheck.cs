@@ -15,7 +15,7 @@ internal static class PanelValueCheck
     {
         var response = await read(new SectionRead { SectionAddress = address }, ct);
         if (response?.SectionData is not { } data || data.Length < minBytes)
-            return new SectionResult(false, $"The panel did not answer the read of {name}");
+            return new SectionResult(false, $"NeoHub could not read {name} from the panel");
 
         return isShown(data)
             ? null

@@ -141,12 +141,14 @@ public class ZoneAssignmentSection : IConfigSection
 
     /// <summary>
     /// Null when the panel has the zone map the user started from, <paramref name="shown"/>, else the refusal of the
-    /// write (see <see cref="PanelValueCheck"/>).
+    /// write (see <see cref="PanelValueCheck"/>). With <paramref name="zones"/> (1-indexed), only the bytes with these
+    /// zones are read.
     /// </summary>
-    public async Task<SectionResult?> CheckAsync(SendSectionRead read, int partition, bool[] shown, CancellationToken ct)
+    public async Task<SectionResult?> CheckAsync(
+        SendSectionRead read, int partition, bool[] shown, CancellationToken ct, IEnumerable<int>? zones = null)
     {
         var shownBytes = EncodeZones(shown, _capabilities.MaxZones);
-        for (int byteIdx = 0; byteIdx < shownBytes.Length; byteIdx++)
+        foreach (int byteIdx in zones?.Select(z => (z - 1) / 8).Distinct() ?? Enumerable.Range(0, shownBytes.Length))
         {
             byte expected = shownBytes[byteIdx];
             var refusal = await PanelValueCheck.CheckAsync(read, [(ushort)(200 + partition), (ushort)(1 + byteIdx)], 1,
@@ -157,6 +159,9 @@ public class ZoneAssignmentSection : IConfigSection
 
         return null;
     }
+
+    public Task<SectionResult?> CheckItemAsync(SendSectionRead read, int item, CancellationToken ct)
+        => CheckAsync(read, item, GetZones(item), ct);
 
     /// <summary>The zones of a partition (1-indexed) as they are held here; index 0 = zone 1.</summary>
     public bool[] GetZones(int partition)

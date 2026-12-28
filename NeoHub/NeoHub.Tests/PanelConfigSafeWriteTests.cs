@@ -51,7 +51,7 @@ public class PanelConfigSafeWriteTests
         var section = (await panel.ReadConfigurationAsync()).ZoneAssignments;
 
         // Still not answered, then answered.
-        Assert.Contains("did not answer", (await Remove(20, section, panel)).ErrorMessage);
+        Assert.Contains("could not read", (await Remove(20, section, panel)).ErrorMessage);
         panel.Unanswered = _ => false;
         Assert.Contains("is not what NeoHub shows", (await Remove(20, section, panel)).ErrorMessage);
 

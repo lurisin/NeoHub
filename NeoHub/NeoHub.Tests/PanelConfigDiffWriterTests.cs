@@ -124,16 +124,22 @@ public class PanelConfigDiffWriterTests
         }
         var before = current.AllSections.Select(s => s.Export()).ToList();
         int refusals = before.Count - 1, sent = 0;
+        // Answers every check with the value that is held.
+        SendSectionRead read = async (request, ct) => await panel.Read(request, ct) ?? new SectionReadResponse
+        {
+            SectionAddress = request.SectionAddress,
+            SectionData = current.AllSections.Single(s => s.FormatAddress(1) == string.Concat(request.SectionAddress.Select(a => $"[{a:D3}]"))).ExportItem(1),
+        };
         SendSectionWrite answer(bool accepted) => (_, _) => { sent++; return Task.FromResult(new SectionResult(accepted, "refused")); };
 
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            Assert.False((await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(false), CancellationToken.None)).Success);
+            Assert.False((await PanelConfigDiffWriter.WriteAsync(current, incoming, read, answer(false), CancellationToken.None)).Success);
             Assert.Equal(refusals * attempt, sent);
             Assert.Equal(before, current.AllSections.Select(s => s.Export()));
         }
 
-        Assert.Equal(Done, await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(true), CancellationToken.None));
+        Assert.Equal(Done, await PanelConfigDiffWriter.WriteAsync(current, incoming, read, answer(true), CancellationToken.None));
         Assert.Equal(incoming.AllSections.Select(s => s.Export()), current.AllSections.Select(s => s.Export()));
     }
 
@@ -202,6 +208,31 @@ public class PanelConfigDiffWriterTests
 
         Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
+    }
+
+    /// <summary>
+    /// Zone 5 is on partitions 1 and 2, in the file only on 2, so the list has one change. At the keypad, zone 5 was
+    /// taken off partition 2 since: the write would leave it on no partition.
+    /// </summary>
+    [Fact]
+    public async Task A_zone_is_not_taken_off_when_another_partition_has_changed()
+    {
+        var panel = new ProgrammingMemory(0x03, 0xFF, 0, 0, 0, 0x10);
+        var current = await panel.ReadConfigurationAsync();
+        var incoming = await new ProgrammingMemory(0x03, 0xEF, 0, 0, 0, 0x10).ReadConfigurationAsync();
+        panel.ZoneMaps = new byte[] { 0xFF, 0, 0, 0, 0 };
+
+        Assert.StartsWith("Nothing was written. Zone Assignment 2: ", (await Apply(current, incoming, panel)).ErrorMessage);
+        Assert.Empty(panel.Writes);
+
+        panel.ZoneMaps = new byte[] { 0xFF, 0, 0, 0, 0x10 };
+        panel.Mask = 0x01; // partition 2 was disabled
+        Assert.StartsWith("Nothing was written. Partitions: ", (await Apply(current, incoming, panel)).ErrorMessage);
+        Assert.Empty(panel.Writes);
+
+        panel.Mask = 0x03;
+        Assert.Equal(Done, await Apply(current, incoming, panel));
+        Assert.Equal(0xEF, panel.ZoneMaps[0]);
     }
 
     /// <summary>

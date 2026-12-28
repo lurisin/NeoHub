@@ -170,15 +170,20 @@
                             () => Config.PartitionLabels.CheckAsync(read, PartitionNumber, _origLabel, ct),
                             () => Config.PartitionLabels.WriteAsync(send, PartitionNumber, label, ct));
 
-                    if (enabled != _origEnabled)
+                    void AddStatus() =>
                         save.Add("Status",
                             () => Config.PartitionEnables.CheckAsync(read, PartitionNumber, _origEnabled, ct),
                             () => Config.PartitionEnables.WriteAsync(send, PartitionNumber, enabled, ct), chained: true);
+
+                    // Enabled before its zones change, disabled after that: see PanelSave.
+                    if (enabled != _origEnabled && enabled == PartitionEnable.Enabled) AddStatus();
 
                     if (!assignedZones.SequenceEqual(_origAssignedZones))
                         save.Add("Assigned zones",
                             () => Config.ZoneAssignments.CheckAsync(read, PartitionNumber, _origAssignedZones, ct),
                             () => Config.ZoneAssignments.WriteAsync(send, PartitionNumber, assignedZones, ct), chained: true);
+
+                    if (enabled != _origEnabled && enabled != PartitionEnable.Enabled) AddStatus();
 
                     return await save.RunAsync();
                 }, _closed.Token);

@@ -23,6 +23,13 @@
 
 <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4">
 
+    @* Also without a configuration: the connection may have ended during the save. *@
+    @foreach (var failure in _saveFailures.ToList())
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-4" ShowCloseIcon="true"
+                  CloseIconClicked="@(() => _saveFailures.Remove(failure))">@failure</MudAlert>
+    }
+
     @if (_config is null)
     {
         @if (_isReading)
@@ -115,12 +122,6 @@
                 </MudStack>
             </MudStack>
         </MudPaper>
-
-        @foreach (var failure in _saveFailures.ToList())
-        {
-            <MudAlert Severity="Severity.Error" Class="mb-4" ShowCloseIcon="true"
-                      CloseIconClicked="@(() => _saveFailures.Remove(failure))">@failure</MudAlert>
-        }
 
         @if (_config.NotFromPanel is { } reason)
         {
@@ -328,6 +329,9 @@
         }
     }
 
+    /// <summary>Null when the connection to the panel has ended.</summary>
+    private SessionState? CurrentSession() => _sessionId is not null ? PanelState.GetSession(_sessionId) : null;
+
     private void RefreshSessions()
     {
         _activeSessions = SessionManager.GetActiveSessions().ToList();
@@ -352,7 +356,7 @@
             if (_disposed) return;
             try
             {
-                _session = _sessionId is not null ? PanelState.GetSession(_sessionId) : null;
+                _session = CurrentSession();
                 _config = _session?.Configuration;
                 StateHasChanged();
             }
@@ -386,7 +390,7 @@
             var result = await ConfigService.ReadAllAsync(_sessionId, code!, CancellationToken.None);
             if (result.Success)
             {
-                _session = PanelState.GetSession(_sessionId);
+                _session = CurrentSession();
                 _config = _session?.Configuration;
                 _saveFailures.Clear();
                 Snackbar.Add("Configuration loaded", Severity.Success);
@@ -440,7 +444,7 @@
         if (result?.Canceled == false)
         {
             if (result.Data is string failure) _saveFailures.Add(failure);
-            _session = PanelState.GetSession(_sessionId);
+            _session = CurrentSession();
             _config = _session?.Configuration;
             StateHasChanged();
         }
@@ -466,7 +470,7 @@
         if (result?.Canceled == false)
         {
             if (result.Data is string failure) _saveFailures.Add(failure);
-            _session = PanelState.GetSession(_sessionId);
+            _session = CurrentSession();
             _config = _session?.Configuration;
             StateHasChanged();
         }
@@ -656,7 +660,7 @@
             // No current config to diff against — just apply directly
             if (_sessionId is not null)
                 PanelState.UpdateSession(_sessionId, s => s.Configuration = incoming);
-            _session = _sessionId is not null ? PanelState.GetSession(_sessionId) : null;
+            _session = CurrentSession();
             _config = _session?.Configuration;
             Snackbar.Add($"Loaded: {sourceName}", Severity.Success);
             StateHasChanged();
@@ -690,13 +694,13 @@
         // result.Data is true if changes were written, false if preview-only
         var wasWritten = result.Data is true;
 
-        if (!wasWritten)
+        if (!wasWritten && CurrentSession() is not null)
         {
             // Preview only — swap in-memory config without writing to panel
             PanelState.UpdateSession(_sessionId, s => s.Configuration = incoming);
         }
 
-        _session = PanelState.GetSession(_sessionId);
+        _session = CurrentSession();
         _config = _session?.Configuration;
         StateHasChanged();
     }

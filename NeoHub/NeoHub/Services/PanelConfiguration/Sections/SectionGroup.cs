@@ -20,6 +20,10 @@ public interface IConfigSection
     string FormatItemValue(int item);
     Task ReadAllAsync(SendSectionRead send, CancellationToken ct);
     Task<SectionResult> WriteItemAsync(SendSectionWrite send, int item, CancellationToken ct);
+
+    /// <summary>Null when the panel has the item as it is held here, else the refusal of a write.</summary>
+    Task<SectionResult?> CheckItemAsync(SendSectionRead read, int item, CancellationToken ct);
+
     byte[] Export();
     void Import(byte[] data);
     byte[] ExportItem(int item);
@@ -161,6 +165,9 @@ public abstract class SectionGroup<T> : IConfigSection
             // As it would be held after a read: a label without the blanks at its end.
             data => SerializeAll(DeserializeAll(data, 1)).AsSpan().SequenceEqual(SerializeAll([shown])),
             $"{DisplayName} {FormatAddress(item)}", ct);
+
+    public Task<SectionResult?> CheckItemAsync(SendSectionRead read, int item, CancellationToken ct)
+        => CheckAsync(read, item, this[item], ct);
 
     /// <summary>Exports all values as a raw byte buffer for file save.</summary>
     public byte[] Export() => SerializeAll(_values);
