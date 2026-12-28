@@ -73,6 +73,13 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
         return bytes;
     }
 
+    /// <summary>
+    /// Imports what versions up to 0.5.1 saved: the bytes of a read that ran on into [201]..., so the mask of all
+    /// partitions followed by zone map bytes. Read as one byte per partition, those bytes would show unused
+    /// partitions as enabled, and writing the loaded file to the panel would enable them there.
+    /// </summary>
+    internal void ImportRunOnRead(byte[] data) => Import(FromMask(data[0]));
+
     // File export/import keep one byte per partition (0 = disabled, 1 = enabled).
     protected override PartitionEnable[] DeserializeAll(byte[] data, int count)
     {

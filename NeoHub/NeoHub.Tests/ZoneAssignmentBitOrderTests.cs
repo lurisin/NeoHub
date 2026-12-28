@@ -1,4 +1,3 @@
-using System.Text;
 using DSC.TLink.ITv2.Messages;
 using NeoHub.Services.PanelConfiguration;
 using NeoHub.Services.PanelConfiguration.Sections;
@@ -75,13 +74,47 @@ public class ZoneAssignmentBitOrderTests
     [Fact]
     public async Task A_file_saved_by_0_5_1_loads_with_the_right_zones_and_keeps_its_bytes()
     {
-        var loaded = SavedConfigFiles.Service().ImportFromBytes(Encoding.UTF8.GetBytes(SavedConfigFiles.Neohub051));
+        var loaded = SavedConfigFiles.Service().ImportFromBytes(SavedConfigFiles.Neohub051());
 
         var (partition, zones) = Assert.Single(loaded.ZoneAssignments.Items);
         Assert.Equal(1, partition);
         Assert.Equal(PanelZones, zones);
         Assert.Equal(PanelBytes.Concat(new byte[12]), loaded.ZoneAssignments.Export());
         Assert.Equal((await ReadFromPanel()).Export(), loaded.ZoneAssignments.Export());
+    }
+
+    /// <summary>16 different bytes, four per partition: each partition keeps its own map in a write and in a file.</summary>
+    [Fact]
+    public async Task Every_partition_has_its_own_map()
+    {
+        var maps = Enumerable.Range(1, 16).Select(b => (byte)b).ToArray();
+        var panel = new ProgrammingMemory(0x0F, maps);
+        var section = (await panel.ReadConfigurationAsync()).ZoneAssignments;
+        Assert.Equal(maps, section.Export());
+
+        var loaded = new ZoneAssignmentSection(Capabilities);
+        loaded.Import(maps);
+        for (int partition = 1; partition <= 4; partition++)
+            Assert.Equal(maps.Skip((partition - 1) * 4).Take(4), loaded.ExportItem(partition));
+
+        section.ImportItem(2, new byte[] { 0x00, 0x00, 0x20, 0x80 });
+        Assert.True((await section.WriteItemAsync(panel.Write, 2, CancellationToken.None)).Success);
+        Assert.Equal(new[] { "202,1=00", "202,2=00", "202,3=20", "202,4=80" }, panel.Writes);
+        Assert.Equal(new[] { 22, 32 }, section.Items.Single(i => i.Partition == 2).Zones);
+        Assert.EndsWith("Zones: 22, 32", section.FormatItemValue(2));
+        Assert.Equal(maps.Take(4), section.ExportItem(1));
+    }
+
+    [Fact]
+    public async Task A_write_the_panel_refuses_stops_and_changes_nothing_in_NeoHub()
+    {
+        var panel = new ProgrammingMemory(0x01, PanelBytes) { Refuse = _ => true };
+        var section = (await panel.ReadConfigurationAsync()).ZoneAssignments;
+
+        Assert.False((await section.WriteAsync(panel.Write, 1, new bool[32], CancellationToken.None)).Success);
+
+        Assert.Equal(new[] { "201,1=00" }, panel.Writes);
+        Assert.Equal(PanelZones, Assert.Single(section.Items).Zones);
     }
 
     private static PanelCapabilities Capabilities => new()

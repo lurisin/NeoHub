@@ -132,10 +132,12 @@ public class PanelConfigFileService : IPanelConfigFileService
             config.LastReadAt = exportedAt.GetDateTime();
 
         if (!root.TryGetProperty("sections", out var sectionsElement))
-            return config;
+            throw new InvalidOperationException("The file has no sections");
 
         foreach (var section in config.AllSections)
         {
+            if (!section.IsSupported) continue;
+
             if (!sectionsElement.TryGetProperty(
                     JsonNamingPolicy.CamelCase.ConvertName(section.DisplayName) is var camel
                         ? section.DisplayName : section.DisplayName,
@@ -152,7 +154,7 @@ public class PanelConfigFileService : IPanelConfigFileService
                         break;
                     }
                 }
-                if (!found) continue;
+                if (!found) throw MissingSection(section);
             }
 
             string? base64 = null;
@@ -169,15 +171,37 @@ public class PanelConfigFileService : IPanelConfigFileService
                 base64 = dataElement.GetString();
             }
 
-            if (!string.IsNullOrEmpty(base64))
-            {
-                section.Import(Convert.FromBase64String(base64));
-                _logger.LogDebug("Imported section {Section}", section.DisplayName);
-            }
+            if (string.IsNullOrEmpty(base64)) throw MissingSection(section);
+
+            var bytes = Convert.FromBase64String(base64);
+            if (section is PartitionEnableSection partitionEnables && IsRunOnRead(sectionValue, bytes))
+                partitionEnables.ImportRunOnRead(bytes);
+            else
+                section.Import(bytes);
+            _logger.LogDebug("Imported section {Section}", section.DisplayName);
         }
 
         return config;
     }
+
+    /// <summary>
+    /// A file without a section is refused: the section would load as empty (for the zone map: no zone on any
+    /// partition), and writing the file to the panel would erase it there.
+    /// </summary>
+    private static InvalidOperationException MissingSection(IConfigSection section) =>
+        new($"The file has no data for \"{section.DisplayName}\"");
+
+    /// <summary>
+    /// True for the Partition Enable data of versions up to 0.5.1 (see <see cref="PartitionEnableSection.ImportRunOnRead"/>).
+    /// Their item texts always have the bits in brackets ("01 [0000 0001] Enabled"), which later versions never write.
+    /// For a file without item texts, a byte other than 0 and 1 shows it.
+    /// </summary>
+    private static bool IsRunOnRead(JsonElement section, byte[] data) =>
+        section.ValueKind == JsonValueKind.String
+        || data.Any(b => b > 1)
+        || (section.TryGetProperty("items", out var items)
+            && items.ValueKind == JsonValueKind.Object
+            && items.EnumerateObject().Any(i => i.Value.ValueKind == JsonValueKind.String && i.Value.GetString()!.Contains('[')));
 
     public async Task SaveToServerAsync(PanelConfigurationState config, string fileName)
     {

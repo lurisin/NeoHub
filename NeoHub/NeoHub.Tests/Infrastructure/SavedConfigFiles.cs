@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using NeoHub.Services.PanelConfiguration;
 using NeoHub.Services.Settings;
@@ -9,10 +11,10 @@ internal static class SavedConfigFiles
 {
     /// <summary>
     /// Written by the code of NeoHub 0.5.1 (24e2f03) for a panel with 32 zones and 4 partitions, partition mask 01 and
-    /// zone map FF FF 1F 03 for partition 1; cut down to the two sections with bitmaps. "data" holds the bytes the
+    /// zone map FF FF 1F 03 for partition 1; cut down to the two sections with bitmaps (<see cref="Neohub051"/> adds the others). "data" holds the bytes the
     /// panel sent; the zone lists and the Partition Enable values in "items" are the wrong ones 0.5.1 showed.
     /// </summary>
-    public const string Neohub051 = """
+    private const string Neohub051Bitmaps = """
         {
           "formatVersion": "2.0",
           "exportedAtUtc": "2026-01-01T00:00:00Z",
@@ -46,6 +48,18 @@ internal static class SavedConfigFiles
           }
         }
         """;
+
+    /// <summary>The file 0.5.1 wrote, with blank data for the other sections, after <paramref name="change"/> to its sections.</summary>
+    public static byte[] Neohub051(Action<JsonObject>? change = null)
+    {
+        var root = JsonNode.Parse(Neohub051Bitmaps)!.AsObject();
+        var sections = root["sections"]!.AsObject();
+        foreach (var blank in ProgrammingMemory.BlankConfiguration().AllSections)
+            if (!sections.ContainsKey(blank.DisplayName))
+                sections[blank.DisplayName] = new JsonObject { ["data"] = Convert.ToBase64String(blank.Export()) };
+        change?.Invoke(sections);
+        return Encoding.UTF8.GetBytes(root.ToJsonString());
+    }
 
     public static PanelConfigFileService Service() => new(new TempFolder(), NullLogger<PanelConfigFileService>.Instance);
 
