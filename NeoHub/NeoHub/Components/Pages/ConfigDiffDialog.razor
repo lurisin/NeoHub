@@ -127,12 +127,7 @@
 
                     var read = ConfigService.CreateReadDelegate(SessionId);
                     var send = ConfigService.CreateWriteDelegate(SessionId);
-                    var (written, failed, firstError) = await PanelConfigDiffWriter.WriteAsync(
-                        CurrentConfig, IncomingConfig, read, send, CancellationToken.None);
-
-                    return failed > 0
-                        ? new SectionResult(false, $"Write completed with errors: {written} written, {failed} failed. {firstError}")
-                        : new SectionResult(true);
+                    return await PanelConfigDiffWriter.WriteAsync(CurrentConfig, IncomingConfig, read, send, CancellationToken.None);
                 },
                 _closed.Token);
 

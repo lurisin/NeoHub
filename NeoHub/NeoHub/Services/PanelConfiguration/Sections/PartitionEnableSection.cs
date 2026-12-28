@@ -46,11 +46,10 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
     /// <summary>
     /// Checks the whole mask byte, not only <paramref name="shown"/>: a write sends the bits of the other partitions too.
     /// </summary>
-    public override async Task<SectionResult> WriteCheckedAsync(
-        SendSectionRead read, SendSectionWrite send, int item, PartitionEnable shown, PartitionEnable value, CancellationToken ct)
+    public override async Task<SectionResult?> CheckAsync(
+        SendSectionRead read, int item, PartitionEnable shown, CancellationToken ct)
         => _mask is byte mask
-            ? await PanelValueCheck.CheckAsync(read, MaskAddress, [mask], "Partition Enable [200]", ct)
-                ?? await WriteAsync(send, item, value, ct)
+            ? await PanelValueCheck.CheckAsync(read, MaskAddress, 1, data => data[0] == mask, "Partition Enable [200]", ct)
             : MaskNotRead;
 
     /// <summary>

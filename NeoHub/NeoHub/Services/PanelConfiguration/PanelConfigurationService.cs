@@ -33,7 +33,9 @@ public class PanelConfigurationService : IPanelConfigurationService
             return await ExecuteInConfigModeAsync(sessionId, installerCode, readWrite: false, async () =>
             {
                 await ReadSectionsAsync(sessionId, CreateReadDelegate(sessionId), ct);
-                return new SectionResult(true);
+                return ReferenceEquals(_panelState.GetSession(sessionId), session)
+                    ? new SectionResult(true)
+                    : new SectionResult(false, "The connection to the panel ended");
             }, AnswerTimeout, ct);
         }
         catch (TimeoutException ex)
@@ -90,11 +92,18 @@ public class PanelConfigurationService : IPanelConfigurationService
             if (!complete)
             {
                 config.UnreadSections.Add(section.DisplayName);
-                _logger.LogWarning("The panel did not answer every read of {Section}", section.DisplayName);
+                _logger.LogWarning("Could not read all of {Section} from the panel", section.DisplayName);
             }
         }
 
         config.LastReadAt = DateTime.UtcNow;
+
+        // Storing it would create a session for a panel that is gone, with blank values that the next connect goes by.
+        if (!ReferenceEquals(_panelState.GetSession(sessionId), session))
+        {
+            _logger.LogWarning("The connection to the panel ended while its configuration was read");
+            return;
+        }
 
         _panelState.UpdateSession(sessionId, s => s.Configuration = config);
         _logger.LogInformation("Panel configuration read complete");
@@ -105,6 +114,9 @@ public class PanelConfigurationService : IPanelConfigurationService
     /// unanswered command would hold the config lock, and the panel in programming mode, until it reconnects.
     /// </summary>
     internal TimeSpan AnswerTimeout { get; init; } = PanelCommandService.PanelAnswerTimeout;
+
+    /// <summary>Longest wait of a save for another operation, for example a connect-time read that got stuck.</summary>
+    internal TimeSpan BusyTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Null when the panel does not answer within <paramref name="limit"/>.</summary>
     private async Task<SessionResponse?> SendAsync(string sessionId, IMessageData message, TimeSpan limit, CancellationToken ct)
@@ -134,10 +146,18 @@ public class PanelConfigurationService : IPanelConfigurationService
     public SendSectionRead CreateReadDelegate(string sessionId) =>
         async (request, token) =>
         {
-            var response = await SendAsync(sessionId, request, AnswerTimeout, token)
-                ?? throw new TimeoutException($"The panel did not answer within {AnswerTimeout.TotalSeconds:0} s");
+            var session = _panelState.GetSession(sessionId);
+            var response = await SendAsync(sessionId, request, AnswerTimeout, token);
+            if (response is null)
+            {
+                if (session is not null) session.SectionReadGivenUp = true;
+                throw new TimeoutException($"The panel did not answer within {AnswerTimeout.TotalSeconds:0} s");
+            }
 
-            return response.Success ? response.MessageData as SectionReadResponse : null;
+            var answer = response.Success ? response.MessageData as SectionReadResponse : null;
+            if (answer is not null && session is { SectionReadGivenUp: true } && !answer.SectionAddress.SequenceEqual(request.SectionAddress))
+                throw new TimeoutException("The panel answered an earlier read only now. Try again");
+            return answer;
         };
 
     /// <summary>
@@ -197,7 +217,8 @@ public class PanelConfigurationService : IPanelConfigurationService
         var closed = new SectionResult(false, "The window was closed before the panel was ready, so nothing was written");
         try
         {
-            await session.ConfigLock.WaitAsync(ct);
+            if (!await session.ConfigLock.WaitAsync(BusyTimeout, ct))
+                return new(false, "NeoHub is still busy with the panel, so nothing was written. Try again later");
         }
         catch (OperationCanceledException)
         {
@@ -300,6 +321,4 @@ public class PanelConfigurationService : IPanelConfigurationService
             throw new UnconfirmedWriteException(
                 $"The panel did not confirm the change of section [{request.SectionAddress[0]:D3}], so the values shown here may be wrong");
         };
-
-    private sealed class UnconfirmedWriteException(string message) : Exception(message);
 }

@@ -153,13 +153,14 @@ public abstract class SectionGroup<T> : IConfigSection
     }
 
     /// <summary>
-    /// <see cref="WriteAsync"/> for a value with several settings in it, after the check that the panel has the value
-    /// the user started from, <paramref name="shown"/> (see <see cref="PanelValueCheck"/>).
+    /// Null when the panel has the value the user started from, <paramref name="shown"/>, else the refusal of the
+    /// write (see <see cref="PanelValueCheck"/>).
     /// </summary>
-    public virtual async Task<SectionResult> WriteCheckedAsync(
-        SendSectionRead read, SendSectionWrite send, int item, T shown, T value, CancellationToken ct)
-        => await PanelValueCheck.CheckAsync(read, GetItemAddress(item), SerializeAll([shown]), $"{DisplayName} {FormatAddress(item)}", ct)
-            ?? await WriteAsync(send, item, value, ct);
+    public virtual Task<SectionResult?> CheckAsync(SendSectionRead read, int item, T shown, CancellationToken ct)
+        => PanelValueCheck.CheckAsync(read, GetItemAddress(item), MinBytesPerItem,
+            // As it would be held after a read: a label without the blanks at its end.
+            data => SerializeAll(DeserializeAll(data, 1)).AsSpan().SequenceEqual(SerializeAll([shown])),
+            $"{DisplayName} {FormatAddress(item)}", ct);
 
     /// <summary>Exports all values as a raw byte buffer for file save.</summary>
     public byte[] Export() => SerializeAll(_values);

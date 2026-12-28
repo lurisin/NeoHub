@@ -90,6 +90,10 @@
         </MudStack>
     </DialogContent>
     <DialogActions>
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="flex-grow-1 mr-2">@_error</MudAlert>
+        }
         <MudButton OnClick="Cancel" Disabled="_writing">Cancel</MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_saving">
             @if (_saving) { <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" /> }
@@ -158,6 +162,7 @@
     private ZoneEventReportingAttributes _eventReporting;
     private bool[] _partitionAssigned = [];
     private bool _saving;
+    private string? _error;
     private bool _writing; // from here on, closing the window does not stop the save
     private readonly CancellationTokenSource _closed = new();
 
@@ -166,6 +171,7 @@
 
     // Original values for dirty checking
     private string _origLabel = "";
+    private string _heldLabel = ""; // with the blanks inside, which the two lines do not show
     private ZoneDefinition _origDefinition;
     private ZoneAttributes _origAttributes = new(default, default);
     private ZoneEventReportingAttributes _origEventReporting;
@@ -197,6 +203,7 @@
 
         _definition = zoneIndex < zoneDefs.Count ? zoneDefs[zoneIndex] : ZoneDefinition.NullZone;
         var rawLabel = zoneIndex < zoneLabels.Count ? (zoneLabels[zoneIndex] ?? "") : "";
+        _heldLabel = rawLabel;
         _line1 = rawLabel.Length >= 14 ? rawLabel[..14].TrimEnd() : rawLabel.TrimEnd();
         _line2 = rawLabel.Length > 14 ? rawLabel[14..Math.Min(28, rawLabel.Length)].TrimEnd() : "";
         _attributes = zoneIndex < zoneAttrs.Count ? zoneAttrs[zoneIndex] : new ZoneAttributes(default, default);
@@ -238,6 +245,7 @@
     {
         if (_saving) return;
         _saving = true;
+        _error = null;
         StateHasChanged();
 
         // The values as they were when Save was pressed.
@@ -251,60 +259,45 @@
                 {
                     _writing = true;
                     await InvokeAsync(StateHasChanged);
-                    var errors = new List<string>();
                     var read = ConfigService.CreateReadDelegate(SessionId);
                     var send = ConfigService.CreateWriteDelegate(SessionId);
+                    var ct = CancellationToken.None;
+                    var save = new PanelSave();
 
                     if (definition != _origDefinition)
-                    {
-                        var r = await Config.ZoneDefinitions.WriteAsync(send, ZoneNumber, definition, CancellationToken.None);
-                        if (!r.Success) errors.Add($"Definition: {r.ErrorMessage}");
-                    }
+                        save.Add("Definition",
+                            () => Config.ZoneDefinitions.CheckAsync(read, ZoneNumber, _origDefinition, ct),
+                            () => Config.ZoneDefinitions.WriteAsync(send, ZoneNumber, definition, ct));
 
                     if (attributes != _origAttributes)
-                    {
-                        var r = await Config.ZoneAttributes.WriteCheckedAsync(read, send, ZoneNumber, _origAttributes, attributes, CancellationToken.None);
-                        if (!r.Success) errors.Add($"Attributes: {r.ErrorMessage}");
-                    }
+                        save.Add("Attributes",
+                            () => Config.ZoneAttributes.CheckAsync(read, ZoneNumber, _origAttributes, ct),
+                            () => Config.ZoneAttributes.WriteAsync(send, ZoneNumber, attributes, ct));
 
                     if (eventReporting != _origEventReporting)
-                    {
-                        var r = await Config.ZoneEventReporting.WriteCheckedAsync(read, send, ZoneNumber, _origEventReporting, eventReporting, CancellationToken.None);
-                        if (!r.Success) errors.Add($"Event reporting: {r.ErrorMessage}");
-                    }
+                        save.Add("Event reporting",
+                            () => Config.ZoneEventReporting.CheckAsync(read, ZoneNumber, _origEventReporting, ct),
+                            () => Config.ZoneEventReporting.WriteAsync(send, ZoneNumber, eventReporting, ct));
 
                     if (label != _origLabel)
+                        save.Add("Label",
+                            () => Config.ZoneLabels.CheckAsync(read, ZoneNumber, _heldLabel, ct),
+                            () => Config.ZoneLabels.WriteAsync(send, ZoneNumber, label, ct));
+
+                    // The partitions that get the zone come first: see PanelSave.
+                    foreach (int p in Enumerable.Range(0, partitionAssigned.Length)
+                        .Where(p => partitionAssigned[p] != _origPartitionAssigned[p])
+                        .OrderByDescending(p => partitionAssigned[p]))
                     {
-                        var r = await Config.ZoneLabels.WriteAsync(send, ZoneNumber, label, CancellationToken.None);
-                        if (!r.Success) errors.Add($"Label: {r.ErrorMessage}");
+                        var held = Config.ZoneAssignments.GetZones(p + 1);
+                        var zones = held.ToArray();
+                        zones[ZoneNumber - 1] = partitionAssigned[p];
+                        save.Add(partitionAssigned[p] ? $"Add to partition {p + 1}" : $"Take off partition {p + 1}",
+                            () => Config.ZoneAssignments.CheckAsync(read, p + 1, held, ct),
+                            () => Config.ZoneAssignments.WriteAsync(send, p + 1, zones, ct), chained: true);
                     }
 
-                    if (!partitionAssigned.SequenceEqual(_origPartitionAssigned))
-                    {
-                        for (int p = 0; p < partitionAssigned.Length; p++)
-                        {
-                            if (partitionAssigned[p] != _origPartitionAssigned[p])
-                            {
-                                var assignments = Config.ZoneAssignments.Values;
-                                int maxZones = Config.Capabilities.MaxZones;
-                                var zones = new bool[maxZones];
-                                for (int z = 0; z < maxZones; z++)
-                                {
-                                    if (p < assignments.GetLength(0) && z < assignments.GetLength(1))
-                                        zones[z] = assignments[p, z];
-                                }
-                                var shown = zones.ToArray();
-                                zones[ZoneNumber - 1] = partitionAssigned[p];
-
-                                var r = await Config.ZoneAssignments.WriteCheckedAsync(read, send, p + 1, shown, zones, CancellationToken.None);
-                                if (!r.Success) errors.Add($"Partition {p + 1} assignment: {r.ErrorMessage}");
-                            }
-                        }
-                    }
-
-                    return errors.Count > 0
-                        ? new SectionResult(false, string.Join("; ", errors))
-                        : new SectionResult(true);
+                    return await save.RunAsync();
                 }, _closed.Token);
 
             if (result.Success)
@@ -314,16 +307,12 @@
             }
             else
             {
-                Snackbar.Add($"Zone {ZoneNumber}: save failed: {result.ErrorMessage}", Severity.Error, o => o.RequireInteraction = true);
-                // Part of it may be on the panel, or the panel has other values than this window showed. Another Save
-                // from here would start from the wrong values, so the window closes and the page shows what is held.
-                if (_writing) MudDialog.Close(DialogResult.Ok(true));
+                Fail(result.ErrorMessage);
             }
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"Error: {ex.Message}", Severity.Error);
-            if (_writing) MudDialog.Close(DialogResult.Ok(true));
+            Fail(ex.Message);
         }
         finally
         {
@@ -342,6 +331,19 @@
                 token);
             return response;
         };
+
+    private void Fail(string? message)
+    {
+        string failure = $"Zone {ZoneNumber}: save failed: {message}";
+        if (_closed.IsCancellationRequested)
+            Snackbar.Add(failure, Severity.Error, o => o.RequireInteraction = true);
+        // Part of it may be on the panel, or the panel has other values than this window showed. Another Save from here
+        // would start from the wrong values, so the window closes and the page shows the failure and what is held.
+        else if (_writing)
+            MudDialog.Close(DialogResult.Ok(failure));
+        else
+            _error = message;
+    }
 
     private void Cancel()
     {

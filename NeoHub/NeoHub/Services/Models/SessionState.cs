@@ -103,6 +103,12 @@ namespace NeoHub.Services.Models
         public SemaphoreSlim ConfigLock { get; } = new(1, 1);
 
         /// <summary>
+        /// A section read of a page was given up without an answer. The answer may still come, and answers are matched
+        /// by type only, so from then on the pages compare the section address of each answer with the request.
+        /// </summary>
+        public bool SectionReadGivenUp { get; set; }
+
+        /// <summary>
         /// Trouble details and the derived trouble flags (<see cref="NeoHub.Services.PartitionConditionsService"/>).
         /// </summary>
         public PanelConditionsState Conditions { get; } = new();

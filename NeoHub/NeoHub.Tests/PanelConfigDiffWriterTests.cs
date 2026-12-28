@@ -11,7 +11,9 @@ public class PanelConfigDiffWriterTests
 {
     private static readonly byte[] PanelMap = { 0xFF, 0xFF, 0x1F, 0x03 };
 
-    private static Task<(int Written, int Failed, string? FirstError)> Apply(
+    private static readonly SectionResult Done = new(true);
+
+    private static Task<SectionResult> Apply(
         PanelConfigurationState current, PanelConfigurationState incoming, ProgrammingMemory panel) =>
         PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, panel.Write, CancellationToken.None);
 
@@ -21,7 +23,7 @@ public class PanelConfigDiffWriterTests
         var panel = new ProgrammingMemory(0x01, PanelMap);
         var file = SavedConfigFiles.Service().ImportFromBytes(SavedConfigFiles.Neohub051());
 
-        Assert.Equal((0, 0, null), await Apply(await panel.ReadConfigurationAsync(), file, panel));
+        Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), file, panel));
 
         Assert.Empty(panel.Writes);
     }
@@ -32,7 +34,7 @@ public class PanelConfigDiffWriterTests
         var panel = new ProgrammingMemory(0x03, 0xFF, 0xFF, 0x17, 0x03, 0x00, 0x00, 0x08, 0x00);
         var file = SavedConfigFiles.Service().ImportFromBytes(SavedConfigFiles.Neohub051());
 
-        Assert.Equal((3, 0, null), await Apply(await panel.ReadConfigurationAsync(), file, panel));
+        Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), file, panel));
 
         Assert.Equal(0x01, panel.Mask);
         Assert.Equal(PanelMap.Concat(new byte[12]), panel.ZoneMaps);
@@ -58,12 +60,12 @@ public class PanelConfigDiffWriterTests
         var current = await panel.ReadConfigurationAsync();
         var incoming = await new ProgrammingMemory(0x03, 0xFF, 0xFF, 0x17, 0x03).ReadConfigurationAsync();
 
-        Assert.Equal((0, 2, "Partition Enable 2: refused by the panel"), await Apply(current, incoming, panel));
+        Assert.Equal("Partition Enable 2: refused by the panel. Therefore not written: Zone Assignment 1", (await Apply(current, incoming, panel)).ErrorMessage);
         Assert.Equal(new[] { Enabled, Disabled, Disabled, Disabled }, current.PartitionEnables.Values);
         Assert.Equal(PanelMap, current.ZoneAssignments.ExportItem(1));
 
         panel.Refuse = _ => false;
-        Assert.Equal((2, 0, null), await Apply(current, incoming, panel));
+        Assert.Equal(Done, await Apply(current, incoming, panel));
         Assert.Equal(0x03, panel.Mask);
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
     }
@@ -81,14 +83,14 @@ public class PanelConfigDiffWriterTests
         var current = await panel.ReadConfigurationAsync();
         var incoming = await new ProgrammingMemory(0x01, 0x0F, 0xFF, 0x17, 0x03).ReadConfigurationAsync();
 
-        Assert.Equal((0, 1, "Zone Assignment 1: refused by the panel"), await Apply(current, incoming, panel));
+        Assert.Equal("Zone Assignment 1: refused by the panel", (await Apply(current, incoming, panel)).ErrorMessage);
         Assert.Equal(new[] { "201,1=0F", "201,2=FF", "201,3=17" }, panel.Writes);
         Assert.Equal(new byte[] { 0x0F, 0xFF, 0x1F, 0x03 }, panel.ZoneMaps[..4]);
         Assert.Equal(panel.ZoneMaps, current.ZoneAssignments.Export());
 
         panel.Refuse = _ => false;
         var next = backup ? SavedConfigFiles.Service().ImportFromBytes(SavedConfigFiles.Neohub051()) : incoming;
-        Assert.Equal((1, 0, null), await Apply(current, next, panel));
+        Assert.Equal(Done, await Apply(current, next, panel));
         Assert.Equal(backup ? PanelMap : new byte[] { 0x0F, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
     }
 
@@ -104,7 +106,10 @@ public class PanelConfigDiffWriterTests
         Assert.Equal(panel.ZoneMaps, current.ZoneAssignments.Export());
     }
 
-    /// <summary>One changed item in every section, all refused, then all accepted.</summary>
+    /// <summary>
+    /// One changed item in every section, all refused, then all accepted. The zone map is left out while the partition
+    /// mask before it is refused.
+    /// </summary>
     [Fact]
     public async Task A_refused_write_is_sent_again_for_every_section()
     {
@@ -118,17 +123,17 @@ public class PanelConfigDiffWriterTests
             section.ImportItem(1, bytes);
         }
         var before = current.AllSections.Select(s => s.Export()).ToList();
-        int sections = before.Count, sent = 0;
+        int refusals = before.Count - 1, sent = 0;
         SendSectionWrite answer(bool accepted) => (_, _) => { sent++; return Task.FromResult(new SectionResult(accepted, "refused")); };
 
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            var (written, failed, _) = await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(false), CancellationToken.None);
-            Assert.Equal((0, sections, sections * attempt), (written, failed, sent));
+            Assert.False((await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(false), CancellationToken.None)).Success);
+            Assert.Equal(refusals * attempt, sent);
             Assert.Equal(before, current.AllSections.Select(s => s.Export()));
         }
 
-        Assert.Equal((sections, 0, null), await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(true), CancellationToken.None));
+        Assert.Equal(Done, await PanelConfigDiffWriter.WriteAsync(current, incoming, panel.Read, answer(true), CancellationToken.None));
         Assert.Equal(incoming.AllSections.Select(s => s.Export()), current.AllSections.Select(s => s.Export()));
     }
 
@@ -142,9 +147,7 @@ public class PanelConfigDiffWriterTests
 
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            var (written, failed, error) = await Apply(previewed, incoming, panel);
-            Assert.Equal((0, 1), (written, failed));
-            Assert.Contains("Read Partition Enable [200] from the panel", error);
+            Assert.Contains("Read Partition Enable [200] from the panel", (await Apply(previewed, incoming, panel)).ErrorMessage);
         }
 
         Assert.Empty(panel.Writes);
@@ -168,15 +171,13 @@ public class PanelConfigDiffWriterTests
 
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            var (written, failed, error) = await Apply(current, incoming, panel);
-            Assert.Equal((0, 1), (written, failed));
-            Assert.Contains("is not what NeoHub shows", error);
+            Assert.Contains("is not what NeoHub shows", (await Apply(current, incoming, panel)).ErrorMessage);
         }
 
         Assert.Empty(panel.Writes);
         Assert.Equal(before, current.PartitionEnables.Export());
 
-        Assert.Equal((2, 0, null), await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
+        Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
         Assert.Equal(file, panel.Mask);
     }
 
@@ -196,14 +197,74 @@ public class PanelConfigDiffWriterTests
             panel.ZoneMaps = new byte[] { 0xFF, 0xFF, 0x3F, 0x03 };
         var incoming = await new ProgrammingMemory(0x01, 0xFF, 0xFF, 0x17, 0x03).ReadConfigurationAsync();
 
-        var (written, failed, error) = await Apply(current, incoming, panel);
-
-        Assert.Equal((0, 1), (written, failed));
-        Assert.Contains("Zone Assignment [201] on the panel is not what NeoHub shows", error);
+        Assert.Contains("Zone Assignment [201] on the panel is not what NeoHub shows", (await Apply(current, incoming, panel)).ErrorMessage);
         Assert.Empty(panel.Writes);
 
-        Assert.Equal((1, 0, null), await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
+        Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
+    }
+
+    /// <summary>
+    /// The file has zone 20 on partition 2 and zone 9 on partition 1, the panel the other way round. Whatever the panel
+    /// refuses, no zone may be left without a partition.
+    /// </summary>
+    [Fact]
+    public async Task Zones_are_added_everywhere_before_they_are_taken_off_anywhere()
+    {
+        byte[] now = { 0xFF, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00, 0x00 }, wanted = { 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00 };
+        var incoming = await new ProgrammingMemory(0x03, wanted).ReadConfigurationAsync();
+
+        for (int refused = 1; refused <= 17; refused++)
+        {
+            int count = 0;
+            var panel = new ProgrammingMemory(0x03, now) { Refuse = _ => ++count == refused };
+            var current = await panel.ReadConfigurationAsync();
+
+            var result = await Apply(current, incoming, panel);
+
+            Assert.True(((panel.ZoneMaps[1] | panel.ZoneMaps[5]) & 0x01) != 0 && ((panel.ZoneMaps[2] | panel.ZoneMaps[6]) & 0x08) != 0, $"write {refused}");
+            Assert.Equal(refused == 17, result.Success);
+            Assert.Equal(Math.Min(refused, 16), panel.Writes.Count);
+            Assert.Equal(panel.ZoneMaps, current.ZoneAssignments.Export());
+        }
+    }
+
+    /// <summary>
+    /// The file moves zone 4 to partition 2 and enables it, or moves the zone back and disables partition 2. Whatever the
+    /// panel refuses, no zone may be left on a disabled partition only.
+    /// </summary>
+    [Theory]
+    [InlineData(0x01, 0x03, 0xFF, 0x00, 0xF7, 0x08)]
+    [InlineData(0x03, 0x01, 0xF7, 0x08, 0xFF, 0x00)]
+    public async Task No_zone_is_left_on_a_disabled_partition(byte mask, byte wantedMask, byte zones1, byte zones2, byte wanted1, byte wanted2)
+    {
+        var incoming = await new ProgrammingMemory(wantedMask, wanted1, 0, 0, 0, wanted2).ReadConfigurationAsync();
+        bool success = false;
+
+        for (int refused = 1; !success; refused++)
+        {
+            int count = 0;
+            var panel = new ProgrammingMemory(mask, zones1, 0, 0, 0, zones2) { Refuse = _ => ++count == refused };
+
+            success = (await Apply(await panel.ReadConfigurationAsync(), incoming, panel)).Success;
+
+            Assert.Equal(0xFF, panel.ZoneMaps[0] | ((panel.Mask & 0x02) != 0 ? panel.ZoneMaps[4] : 0));
+            Assert.InRange(refused, 1, 20);
+        }
+    }
+
+    /// <summary>The map of partition 2 is not the one the file was compared with. Taking zone 20 off partition 1 would leave it nowhere.</summary>
+    [Fact]
+    public async Task Everything_is_checked_before_the_first_write()
+    {
+        var panel = new ProgrammingMemory(0x01, 0xFF, 0x00, 0x08, 0x00);
+        var current = await panel.ReadConfigurationAsync();
+        var incoming = await new ProgrammingMemory(0x03, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00).ReadConfigurationAsync();
+        panel.ZoneMaps = new byte[] { 0xFF, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x20 };
+
+        Assert.StartsWith("Nothing was written. Zone Assignment 2: ", (await Apply(current, incoming, panel)).ErrorMessage);
+
+        Assert.Empty(panel.Writes);
     }
 
     /// <summary>A file of a panel with 16 zones: zones 17 to 32 of this panel stay as they are.</summary>
@@ -220,7 +281,7 @@ public class PanelConfigDiffWriterTests
         small.PartitionEnables.Import(new byte[] { 1 });
         small.ZoneAssignments.Import(new byte[] { 0x0F, 0xFF });
 
-        Assert.Equal((1, 0, null), await Apply(await panel.ReadConfigurationAsync(), small, panel));
+        Assert.Equal(Done, await Apply(await panel.ReadConfigurationAsync(), small, panel));
 
         Assert.Equal(new byte[] { 0x0F, 0xFF, 0x1F, 0x03 }, panel.ZoneMaps[..4]);
     }

@@ -95,7 +95,7 @@ public class PanelConfigFileService : IPanelConfigFileService
         // The file could not show that these values are missing, and writing it to the panel would erase them there.
         if (config.UnreadSections.Count > 0)
             throw new InvalidOperationException(
-                $"The panel did not answer the read of {string.Join(", ", config.UnreadSections)}. Read the panel again first");
+                $"NeoHub could not read all of {string.Join(", ", config.UnreadSections)} from the panel. Read the panel again first");
 
         var file = new PanelConfigFile
         {
@@ -312,6 +312,11 @@ public class PanelConfigFileService : IPanelConfigFileService
             sb.Append($" &middot; Read: {config.LastReadAt.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
         sb.Append($" &middot; Printed: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine("</div>");
+
+        if (config.NotFromPanel is { } reason)
+            sb.AppendLine($"<p><strong>{Escape(reason)}.</strong></p>");
+        if (config.UnreadSections.Count > 0)
+            sb.AppendLine($"<p><strong>NeoHub could not read all of {Escape(string.Join(", ", config.UnreadSections))} from the panel. The values shown for it may be wrong.</strong></p>");
 
         foreach (var section in config.AllSections)
         {

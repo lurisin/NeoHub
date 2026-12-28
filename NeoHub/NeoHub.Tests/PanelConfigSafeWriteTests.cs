@@ -23,7 +23,7 @@ public class PanelConfigSafeWriteTests
     private static Task<SectionResult> Remove(int zone, ZoneAssignmentSection section, ProgrammingMemory panel)
     {
         var shown = Zones(section);
-        return section.WriteCheckedAsync(panel.Read, panel.Write, 1, shown, shown.Select((on, z) => on && z != zone - 1).ToArray(), CancellationToken.None);
+        return section.WriteCheckedAsync(panel.Read, panel.Write, 1, shown, shown.Select((on, z) => on && z != zone - 1).ToArray());
     }
 
     [Fact]
@@ -86,7 +86,7 @@ public class PanelConfigSafeWriteTests
         Assert.True((await Remove(20, section, panel)).Success);
 
         var wanted = shown.Select((on, z) => on && z != 0).ToArray();
-        Assert.False((await section.WriteCheckedAsync(panel.Read, panel.Write, 1, shown, wanted, CancellationToken.None)).Success);
+        Assert.False((await section.WriteCheckedAsync(panel.Read, panel.Write, 1, shown, wanted)).Success);
 
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, section.ExportItem(1));
@@ -118,8 +118,8 @@ public class PanelConfigSafeWriteTests
             return Task.FromResult(new SectionResult(true));
         }
 
-        var a = await config.ZoneAttributes.WriteCheckedAsync(Read, Write, 7, shownAttributes, new ZoneAttributes((ZoneFunctionalAttributes)0x1D, (ZonePhysicalAttributes)0x02), CancellationToken.None);
-        var e = await config.ZoneEventReporting.WriteCheckedAsync(Read, Write, 7, shownReporting, (ZoneEventReportingAttributes)0x07, CancellationToken.None);
+        var a = await config.ZoneAttributes.WriteCheckedAsync(Read, Write, 7, shownAttributes, new ZoneAttributes((ZoneFunctionalAttributes)0x1D, (ZonePhysicalAttributes)0x02));
+        var e = await config.ZoneEventReporting.WriteCheckedAsync(Read, Write, 7, shownReporting, (ZoneEventReportingAttributes)0x07);
 
         Assert.Equal((written, written), (a.Success, e.Success));
         Assert.Equal(new[] { "2,7", "307,7" }, reads);

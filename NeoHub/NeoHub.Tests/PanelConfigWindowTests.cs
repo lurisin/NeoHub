@@ -1,4 +1,9 @@
+using DSC.TLink.ITv2.Enumerations;
 using DSC.TLink.ITv2.Messages;
+using MediatR;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using NeoHub.Services;
 using NeoHub.Services.PanelConfiguration;
 using NeoHub.Services.PanelConfiguration.Sections;
 using NeoHub.Tests.Infrastructure;
@@ -6,8 +11,8 @@ using NeoHub.Tests.Infrastructure;
 namespace NeoHub.Tests;
 
 /// <summary>
-/// What the edit windows of the Panel Config page send to the panel when Save is pressed, also when two of them are
-/// open, the panel refuses or does not answer, or the window is closed meanwhile.
+/// What the windows of the Panel Config page send to the panel, also when two of them are open, the panel refuses or
+/// does not answer, or the window is closed meanwhile, and what the page says about it.
 /// </summary>
 public class PanelConfigWindowTests
 {
@@ -16,12 +21,14 @@ public class PanelConfigWindowTests
 
     private static string Sent(ConfigWindows windows) => string.Join(" ", windows.Writes);
 
-    private static async Task SaveAsync(ConfigWindows windows, int zone, Action<ConfigWindows.Window> edit)
+    /// <summary>Returns the failure that the page shows, or nothing.</summary>
+    private static async Task<string> SaveAsync(ConfigWindows windows, int zone, Action<ConfigWindows.Window> edit)
     {
         var window = await windows.OpenZoneAsync(zone);
         edit(window);
         await window.SaveAsync();
         Assert.False(window.IsOpen);
+        return window.Failure;
     }
 
     private static void SetPartition(ConfigWindows.Window window, int partition, bool on) => window.Get<bool[]>("_partitionAssigned")[partition - 1] = on;
@@ -95,8 +102,9 @@ public class PanelConfigWindowTests
         Assert.False(zone.IsOpen);
         Assert.Equal("307,5=07", Sent(windows));
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, windows.Memory.ZoneMaps[..4]);
-        Assert.Contains(windows.Messages, m => m.StartsWith("Partition 1: save failed: ") && m.Contains("is not what NeoHub shows"));
-        Assert.Contains(windows.Messages, m => m.StartsWith("Zone 5: save failed: ") && m.Contains("NACK"));
+        Assert.StartsWith("Partition 1: save failed: Nothing was written. ", partition.Failure);
+        Assert.Contains("is not what NeoHub shows", partition.Failure);
+        Assert.StartsWith("Zone 5: save failed: Event reporting: Refused", zone.Failure);
     }
 
     /// <summary>Nothing reached the panel, so the window stays open, and a second Save writes only its own change.</summary>
@@ -112,6 +120,7 @@ public class PanelConfigWindowTests
         windows.Panel.ResponseCodes[typeof(ConfigurationEnter)] = 1;
         await window.SaveAsync();
         Assert.True(window.IsOpen);
+        Assert.NotEmpty(window.Failure);
         Assert.Empty(windows.Writes);
 
         windows.Panel.ResponseCodes.Clear();
@@ -120,9 +129,123 @@ public class PanelConfigWindowTests
         Assert.Equal("307,5=07", Sent(windows));
     }
 
-    /// <summary>The flags are written together, so the one another window has changed would go back to its old value.</summary>
+    /// <summary>
+    /// Zone 20 moves from partition 1 to partition 2, but partition 2 cannot be written: its map was changed elsewhere,
+    /// its check is not answered, or the panel refuses the write. The zone must not end up on no partition.
+    /// </summary>
+    [Theory]
+    [InlineData("changed", "Nothing was written. Add to partition 2: Zone Assignment [202] on the panel is not what NeoHub shows", "")]
+    [InlineData("silent", "Nothing was written. Add to partition 2: The panel did not answer within", "")]
+    [InlineData("refused", "Therefore not written: Take off partition 1", "202,1=00 202,2=00 202,3=08")]
+    public async Task A_zone_that_cannot_be_moved_stays_on_its_partition(string problem, string failure, string sent)
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        if (problem == "changed") windows.Memory.ZoneMaps = Map.Concat(new byte[] { 0, 0, 0, 0x20 }).ToArray();
+        if (problem == "silent") windows.Silent = m => m is SectionRead { SectionAddress: [202, 1] };
+        if (problem == "refused") windows.Refuse = m => m is SectionWrite { SectionAddress: [202, 3] };
+
+        Assert.Contains(failure, await SaveAsync(windows, 20, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); }));
+
+        Assert.Equal(sent, Sent(windows));
+        Assert.Equal(Map, windows.Memory.ZoneMaps[..4]);
+    }
+
     [Fact]
-    public async Task Flags_changed_by_another_window_are_not_undone()
+    public async Task A_zone_is_added_to_its_new_partition_before_it_is_taken_off_the_old_one()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+
+        await SaveAsync(windows, 20, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); });
+
+        Assert.Equal("202,1=00 202,2=00 202,3=08 202,4=00 201,1=FF 201,2=FF 201,3=17 201,4=03", Sent(windows));
+    }
+
+    /// <summary>One change is refused, one is made: the page says which.</summary>
+    [Fact]
+    public async Task A_save_that_failed_in_part_says_what_was_written()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Refuse = m => m is SectionWrite { SectionAddress: [1, 5] };
+
+        var failure = await SaveAsync(windows, 5, w =>
+        {
+            w.Set("_definition", ZoneDefinition.Interior);
+            w.Set("_eventReporting", (ZoneEventReportingAttributes)0x07);
+        });
+
+        Assert.Matches(@"^Zone 5: save failed: Definition: Refused by .*\. Written: Event reporting$", failure);
+        Assert.Equal(ZoneDefinition.Instant, windows.Config.ZoneDefinitions[5]);
+        Assert.Equal(0x07, (byte)windows.Config.ZoneEventReporting[5]);
+    }
+
+    /// <summary>Two windows show the same zone. The second one still shows the old definition, so its save may be a mistake.</summary>
+    [Fact]
+    public async Task A_definition_changed_by_another_window_is_not_overwritten()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenZoneAsync(5);
+        await SaveAsync(windows, 5, w => w.Set("_definition", ZoneDefinition.Interior));
+
+        window.Set("_definition", ZoneDefinition.Delay1);
+        await window.SaveAsync();
+
+        Assert.Contains("Definition: Zone Definition [001][005] on the panel is not what NeoHub shows", window.Failure);
+        Assert.Equal("1,5=04", Sent(windows));
+    }
+
+    /// <summary>The two lines are one value on the panel. Another window has changed line 1, this one changes line 2.</summary>
+    [Fact]
+    public async Task A_label_line_changed_by_another_window_is_not_undone()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenZoneAsync(5);
+        await SaveAsync(windows, 5, w => w.Set("_line1", "Front door"));
+
+        window.Set("_line2", "Hall");
+        await window.SaveAsync();
+
+        Assert.Contains("Label: Zone Label [000][001][005] on the panel is not what NeoHub shows", window.Failure);
+        Assert.Equal("Front door", windows.Config.ZoneLabels[5]);
+        await SaveAsync(windows, 5, w => w.Set("_line2", "Hall"));
+        Assert.Equal("Front door    Hall", windows.Config.ZoneLabels[5]);
+    }
+
+    /// <summary>Partition 3 was enabled at the keypad since the read: the old mask would disable it.</summary>
+    [Fact]
+    public async Task The_partition_window_does_not_undo_a_change_of_another_partition()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenPartitionAsync(2);
+        windows.Memory.Mask = 0x05;
+        window.Set("_enabled", PartitionEnable.Enabled);
+
+        await window.SaveAsync();
+
+        Assert.Contains("Partition Enable [200] on the panel is not what NeoHub shows", window.Failure);
+        Assert.Empty(windows.Writes);
+    }
+
+    [Fact]
+    public async Task A_partition_label_changed_by_another_window_is_not_overwritten()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenPartitionAsync(1);
+        var other = await windows.OpenPartitionAsync(1);
+        other.Set("_label", "Home");
+        await other.SaveAsync();
+
+        window.Set("_label", "House");
+        await window.SaveAsync();
+
+        Assert.StartsWith("Partition 1: save failed: Nothing was written. Label: ", window.Failure);
+        Assert.Equal("Home", windows.Config.PartitionLabels[1]);
+    }
+
+    /// <summary>The flags are written together, so the one another window has changed would go back to its old value.</summary>
+    [Theory]
+    [InlineData("Attributes")]
+    [InlineData("Event reporting")]
+    public async Task Flags_changed_by_another_window_are_not_undone(string setting)
     {
         await using var windows = await ConfigWindows.StartAsync();
         var window = await windows.OpenZoneAsync(5);
@@ -133,10 +256,11 @@ public class PanelConfigWindowTests
         });
         windows.Writes.Clear();
 
-        window.Set("_attributes", new ZoneAttributes((ZoneFunctionalAttributes)0x39, (ZonePhysicalAttributes)0x02));
-        window.Set("_eventReporting", (ZoneEventReportingAttributes)0x0B);
+        if (setting == "Attributes") window.Set("_attributes", new ZoneAttributes((ZoneFunctionalAttributes)0x39, (ZonePhysicalAttributes)0x02));
+        else window.Set("_eventReporting", (ZoneEventReportingAttributes)0x0B);
         await window.SaveAsync();
 
+        Assert.StartsWith($"Zone 5: save failed: Nothing was written. {setting}: ", window.Failure);
         Assert.Empty(windows.Writes);
         Assert.Equal(new byte[] { 0x1D, 0x02 }, windows.Config.ZoneAttributes.ExportItem(5));
     }
@@ -157,7 +281,28 @@ public class PanelConfigWindowTests
 
         Assert.Empty(windows.Writes);
         Assert.True(window.IsOpen);
-        Assert.Contains(windows.Messages, m => m.Contains("read again"));
+        Assert.Contains("read again", window.Failure);
+    }
+
+    /// <summary>The connect-time read can hold the lock until the panel reconnects.</summary>
+    [Fact]
+    public async Task A_save_does_not_wait_for_ever_for_another_operation()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenZoneAsync(5);
+        SetPartition(window, 1, false);
+        await windows.ConfigLock.WaitAsync();
+
+        await window.SaveAsync().WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.True(window.IsOpen);
+        Assert.Contains("nothing was written", window.Failure);
+        Assert.Empty(windows.Panel.Received);
+        Assert.Equal(0, windows.ConfigLock.CurrentCount);
+        windows.ConfigLock.Release();
+        await window.SaveAsync();
+        Assert.False(window.IsOpen);
+        Assert.Equal(0xEF, windows.Memory.ZoneMaps[0]);
     }
 
     /// <summary>Another tab works on the panel, so the save waits. The user gives up and closes the window.</summary>
@@ -169,7 +314,9 @@ public class PanelConfigWindowTests
         await using var windows = await ConfigWindows.StartAsync();
         var zone = await windows.OpenZoneAsync(5);
         var partition = await windows.OpenPartitionAsync(1);
-        var diff = await windows.OpenDiffAsync(ProgrammingMemory.BlankConfiguration());
+        var file = Backup(windows);
+        file.PartitionLabels[1] = "Home";
+        var diff = await windows.OpenDiffAsync(file);
         SetPartition(zone, 1, false);
         partition.Set("_label", "Home");
 
@@ -263,12 +410,14 @@ public class PanelConfigWindowTests
         await window.SaveAsync().WaitAsync(TimeSpan.FromSeconds(20));
 
         bool written = silent == typeof(ConfigurationExit);
-        Assert.Contains(windows.Messages, m => written ? m == "Zone 20 saved" : m.Contains("did not answer within"));
+        Assert.Equal(!written, window.Failure.Contains("did not answer within"));
+        Assert.Equal(written, windows.Messages.Contains("Zone 20 saved"));
         Assert.Equal(written ? "201,1=FF 201,2=FF 201,3=17 201,4=03" : "", Sent(windows));
         Assert.IsType<ConfigurationExit>(windows.Panel.Received.Last());
         Assert.Equal(1, windows.ConfigLock.CurrentCount);
 
         windows.Silent = _ => false;
+        if (window.IsOpen) await window.CancelAsync();
         await SaveAsync(windows, 21, w => SetPartition(w, 1, false));
         Assert.Equal(written ? 0x07 : 0x0F, windows.Memory.ZoneMaps[2]);
     }
@@ -279,25 +428,113 @@ public class PanelConfigWindowTests
     {
         await using var windows = await ConfigWindows.StartAsync();
         windows.Silent = m => m is SectionWrite { SectionAddress: [201, 3] };
-        await SaveAsync(windows, 20, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); });
+        var failure = await SaveAsync(windows, 20, w => { SetPartition(w, 1, false); w.Set("_definition", ZoneDefinition.Interior); });
         windows.Silent = _ => false;
 
-        Assert.Equal("201,1=FF 201,2=FF 201,3=17", Sent(windows));
-        Assert.Contains(windows.Messages, m => m.Contains("did not confirm the change of section [201]"));
+        Assert.Equal("1,20=04 201,1=FF 201,2=FF 201,3=17", Sent(windows));
+        Assert.Contains("did not confirm the change of section [201]", failure);
+        Assert.EndsWith("Before that: Written: Definition", failure);
         Assert.Contains("[201]", windows.Config.NotFromPanel);
+        Assert.Contains(windows.Config.NotFromPanel + ". Press Read Panel", await windows.PageAsync());
         Assert.Throws<InvalidOperationException>(() => SavedConfigFiles.Service().ExportToBytes(windows.Config));
 
         var again = await windows.OpenZoneAsync(5);
         again.Set("_definition", ZoneDefinition.Interior);
         await again.SaveAsync();
-        Assert.Equal(3, windows.Writes.Count);
-        Assert.Contains(windows.Messages, m => m.Contains("Read the panel again first"));
+        Assert.Equal(4, windows.Writes.Count);
+        Assert.Contains("Read the panel again first", again.Failure);
+        await again.CancelAsync();
 
         await windows.ReadPanelAsync();
         Assert.Null(windows.Config.NotFromPanel);
         Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, windows.Config.ZoneAssignments.ExportItem(1));
         await SaveAsync(windows, 5, w => w.Set("_definition", ZoneDefinition.Interior));
         Assert.Equal("1,5=04", windows.Writes.Last());
+    }
+
+    /// <summary>A response code is an answer: the panel has the old value, and the next save may follow.</summary>
+    [Fact]
+    public async Task A_write_that_the_panel_answers_with_an_error_code_is_refused()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Replace = m => m is SectionWrite ? new CommandResponse { ResponseCode = (CommandResponseCode)1 } : null;
+
+        Assert.StartsWith("Zone 5: save failed: Definition: ", await SaveAsync(windows, 5, w => w.Set("_definition", ZoneDefinition.Interior)));
+
+        Assert.Null(windows.Config.NotFromPanel);
+        Assert.Equal(ZoneDefinition.Instant, windows.Config.ZoneDefinitions[5]);
+        Assert.False((await windows.Service.CreateWriteDelegate("ANOTHER")(new SectionWrite { SectionAddress = [1, 5], SectionData = [4] }, CancellationToken.None)).Success);
+    }
+
+    [Fact]
+    public async Task A_write_during_which_the_connection_ends_is_not_confirmed()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var config = windows.Config;
+        var window = await windows.OpenZoneAsync(5);
+        window.Set("_definition", ZoneDefinition.Interior);
+        windows.Silent = m => m is SectionWrite;
+        windows.Before = async m => { if (m is SectionWrite) await windows.Session.DisposeAsync(); };
+
+        await window.SaveAsync();
+
+        Assert.Contains("did not confirm the change of section [001]", window.Failure);
+        Assert.Contains("[001]", config.NotFromPanel);
+    }
+
+    /// <summary>
+    /// The answer to the abandoned read comes when the next save reads another address. Taken for the answer to that
+    /// read, it would let a check pass on the wrong byte.
+    /// </summary>
+    [Fact]
+    public async Task The_late_answer_to_a_read_that_was_given_up_is_not_taken_for_another()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Silent = m => m is SectionRead { SectionAddress: [201, 1] };
+        await SaveAsync(windows, 20, w => SetPartition(w, 1, false));
+        windows.Silent = _ => false;
+        windows.Memory.ZoneMaps = new byte[] { 0xFF, 0xFF, 0x1F, 0x03, 0x20 };
+
+        windows.Replace = OtherAddress;
+        Assert.Contains("answered an earlier read", await SaveAsync(windows, 5, w => SetPartition(w, 2, true)));
+
+        Assert.Empty(windows.Writes);
+    }
+
+    /// <summary>It is not certain that every panel repeats the address in its answer, so it only counts after a read was given up.</summary>
+    [Fact]
+    public async Task The_address_of_an_answer_does_not_count_before_that()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+
+        windows.Replace = OtherAddress;
+        Assert.Empty(await SaveAsync(windows, 5, w => SetPartition(w, 2, true)));
+
+        Assert.Equal(0x10, windows.Memory.ZoneMaps[4]);
+    }
+
+    private static IMessageData? OtherAddress(IMessageData message) =>
+        message is SectionRead { SectionAddress: [202, 1] } ? new SectionReadResponse { SectionAddress = [201, 1], SectionData = [0x00] } : null;
+
+    /// <summary>
+    /// Every read fails at once then. The blank values must not be kept for the panel: at the next connect, NeoHub
+    /// would take all its partitions for disabled.
+    /// </summary>
+    [Fact]
+    public async Task A_panel_read_during_which_the_connection_ends_stores_nothing()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Before = async m =>
+        {
+            if (m is not SectionRead) return;
+            await windows.Session.DisposeAsync();
+            Assert.True(await TestHost.WaitUntil(() => windows.State is null));
+        };
+
+        var result = await windows.Service.ReadAllAsync(TestHost.SessionId, "0000", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Null(windows.State);
     }
 
     /// <summary>A read that is given up keeps the values of the last complete read.</summary>
@@ -361,25 +598,125 @@ public class PanelConfigWindowTests
 
         await window.SaveAsync();
 
-        Assert.Contains("1 written, 1 failed", window.Get<string>("_applyError"));
+        Assert.Matches(@"^Zone Definition 6: Refused by .*\. Written: Zone Definition 7$", window.Failure);
         Assert.Equal(6, Assert.Single(window.Get<IReadOnlyList<ConfigDiffEntry>>("_diffs")).ItemNumber);
     }
+
+    // ── The page ──
 
     /// <summary>A previewed file is shown in place of the panel's configuration. Saving from it would report success for values the panel does not have.</summary>
     [Fact]
     public async Task Nothing_is_written_or_saved_from_a_previewed_file()
     {
         await using var windows = await ConfigWindows.StartAsync();
-        windows.Config.NotFromPanel = "This is a preview";
+        var file = Backup(windows);
+        file.ZoneDefinitions[7] = ZoneDefinition.Interior;
+        await (await windows.OpenDiffAsync(file)).PreviewAsync();
+        Assert.Same(file, windows.Config);
+        Assert.Contains("This is a preview of the file backup.json, not the configuration of the panel. Press Read Panel", await windows.PageAsync());
+        Assert.Contains("This is a preview of the file backup.json", SavedConfigFiles.Service().GeneratePrintHtml(windows.Config));
+
         var window = await windows.OpenZoneAsync(5);
         window.Set("_definition", ZoneDefinition.Interior);
-
         await window.SaveAsync();
 
         Assert.True(window.IsOpen);
+        Assert.Contains("This is a preview", window.Failure);
         Assert.Empty(windows.Panel.Received);
-        Assert.Contains("Zone 5: save failed: This is a preview. Read the panel again first", windows.Messages);
         Assert.Throws<InvalidOperationException>(() => SavedConfigFiles.Service().ExportToBytes(windows.Config));
-        Assert.Equal(Map, windows.Memory.ZoneMaps[..4]);
+
+        await windows.ClickAsync("ReadAllAsync");
+        Assert.DoesNotContain("This is a preview", await windows.PageAsync());
+    }
+
+    /// <summary>The windows have closed, so this is the only sign that nothing was saved. It stays until it is closed or the panel is read.</summary>
+    [Fact]
+    public async Task The_page_shows_every_failed_save()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Refuse = m => m is SectionWrite;
+
+        for (int zone = 1; zone <= 7; zone++)
+            await SaveAsync(windows, zone, w => w.Set("_definition", ZoneDefinition.Interior));
+
+        var page = await windows.PageAsync();
+        Assert.All(Enumerable.Range(1, 7), zone => Assert.Contains($"Zone {zone}: save failed: ", page));
+        windows.Refuse = _ => false;
+        await windows.ClickAsync("ReadAllAsync");
+        Assert.DoesNotContain("save failed", await windows.PageAsync());
+    }
+
+    [Fact]
+    public async Task The_page_and_the_printout_name_the_sections_that_were_not_read()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Refuse = m => m is SectionRead { SectionAddress: [201, 2] };
+
+        await windows.ClickAsync("ReadAllAsync");
+
+        Assert.Contains("NeoHub could not read all of Zone Assignment from the panel", await windows.PageAsync());
+        Assert.Contains("NeoHub could not read all of Zone Assignment from the panel", SavedConfigFiles.Service().GeneratePrintHtml(windows.Config));
+    }
+
+    /// <summary>The list would show zones that leave a partition, although they stay.</summary>
+    [Fact]
+    public async Task A_file_from_a_panel_of_another_size_is_not_loaded()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var small = new PanelConfigurationState(new PanelCapabilities { MaxZones = 16, MaxPartitions = 4, MaxUsers = 0, MaxFOBs = 0, MaxProxTags = 0, MaxOutputs = 0 });
+
+        await windows.ClickAsync("ShowDiffDialogAsync", small, "small.json").WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Contains(windows.Messages, m => m.Contains("small.json is from another panel"));
+        Assert.NotSame(small, windows.Config);
+    }
+
+    /// <summary>Only a page without any values sends the user to the start page, and not one that the user has left.</summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task A_panel_read_that_fails_does_not_send_the_user_away(bool hasValues, bool left, bool sentAway)
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        windows.Silent = m => m is SectionRead;
+        if (!hasValues) windows.ForgetPageValues();
+        if (left) windows.LeavePage();
+
+        await windows.ClickAsync("ReadAllAsync");
+
+        Assert.Contains(windows.Messages, m => m.Contains("Failed to read configuration: The panel did not answer"));
+        Assert.Equal(sentAway ? new[] { "/" } : [], windows.Navigations);
+    }
+
+    /// <summary>The time limit is for the pages: a slow panel is still read when it connects.</summary>
+    [Fact]
+    public async Task The_connect_time_read_has_no_time_limit()
+    {
+        PanelConfigurationService? service = null;
+        await using var host = await TestHost.StartAsync(configure: services => services.AddSingleton<IPanelConfigurationService>(sp =>
+            service = new PanelConfigurationService(sp.GetRequiredService<IMediator>(), sp.GetRequiredService<IPanelStateService>(), NullLogger<PanelConfigurationService>.Instance)
+            {
+                AnswerTimeout = TimeSpan.FromMilliseconds(50),
+            }));
+        host.Connection.InstallerCode = "0000";
+        var panel = new FakePanel { MaxZones = 32, MaxPartitions = 4 };
+        panel.Answer = async (message, ct) =>
+        {
+            if (message is ConfigurationEnter or ConfigurationExit or SectionRead { SectionAddress: [1, 1] })
+                await Task.Delay(300, ct);
+            return message is SectionRead read
+                ? new SectionReadResponse { SectionAddress = read.SectionAddress, SectionData = Enumerable.Repeat((byte)1, read.Count * (read.SectionAddress[0] switch { 0 => 56, 2 => 2, _ => 1 })).ToArray() }
+                : null;
+        };
+
+        _ = host.Connect(host.NewSession(panel, "A"));
+        Assert.True(await TestHost.WaitUntil(() => host.State.GetSession(TestHost.SessionId)?.IsInitialized == true));
+
+        Assert.NotNull(service);
+        var config = host.State.GetSession(TestHost.SessionId)!.Configuration!;
+        Assert.Empty(config.UnreadSections);
+        Assert.Equal(ZoneDefinition.Delay1, config.ZoneDefinitions[32]);
+        Assert.Single(panel.ReceivedOf<ConfigurationExit>());
     }
 }

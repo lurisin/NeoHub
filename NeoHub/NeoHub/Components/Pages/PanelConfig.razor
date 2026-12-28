@@ -116,6 +116,12 @@
             </MudStack>
         </MudPaper>
 
+        @foreach (var failure in _saveFailures.ToList())
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-4" ShowCloseIcon="true"
+                      CloseIconClicked="@(() => _saveFailures.Remove(failure))">@failure</MudAlert>
+        }
+
         @if (_config.NotFromPanel is { } reason)
         {
             <MudAlert Severity="Severity.Warning" Class="mb-4">
@@ -126,8 +132,8 @@
         @if (_config.UnreadSections.Count > 0)
         {
             <MudAlert Severity="Severity.Warning" Class="mb-4">
-                The panel did not answer the read of @string.Join(", ", _config.UnreadSections). The values shown for it
-                may be wrong, and the configuration cannot be saved to a file. Press Read Panel to read it again.
+                NeoHub could not read all of @string.Join(", ", _config.UnreadSections) from the panel. The values shown
+                for it may be wrong, and the configuration cannot be saved to a file. Press Read Panel to read it again.
             </MudAlert>
         }
 
@@ -283,6 +289,9 @@
     private bool _disposed;
     private bool _promptShown;
 
+    /// <summary>Failed saves whose window has closed. On the page, not in a snackbar: only five of those are shown at a time.</summary>
+    private readonly List<string> _saveFailures = new();
+
     protected override void OnInitialized()
     {
         RefreshSessions();
@@ -379,12 +388,15 @@
             {
                 _session = PanelState.GetSession(_sessionId);
                 _config = _session?.Configuration;
+                _saveFailures.Clear();
                 Snackbar.Add("Configuration loaded", Severity.Success);
             }
             else
             {
                 Snackbar.Add($"Failed to read configuration: {result.ErrorMessage}", Severity.Error);
-                Navigation.NavigateTo("/");
+                // Not from another page the user has gone to meanwhile, nor away from the values of an earlier read.
+                if (_config is null && !_disposed)
+                    Navigation.NavigateTo("/");
             }
         }
         catch (Exception ex)
@@ -427,6 +439,7 @@
         var result = await dialog.Result;
         if (result?.Canceled == false)
         {
+            if (result.Data is string failure) _saveFailures.Add(failure);
             _session = PanelState.GetSession(_sessionId);
             _config = _session?.Configuration;
             StateHasChanged();
@@ -452,6 +465,7 @@
         var result = await dialog.Result;
         if (result?.Canceled == false)
         {
+            if (result.Data is string failure) _saveFailures.Add(failure);
             _session = PanelState.GetSession(_sessionId);
             _config = _session?.Configuration;
             StateHasChanged();
@@ -628,6 +642,13 @@
 
     private async Task ShowDiffDialogAsync(PanelConfigurationState incoming, string sourceName)
     {
+        if (_config is not null &&
+            (incoming.Capabilities.MaxZones, incoming.Capabilities.MaxPartitions) != (_config.Capabilities.MaxZones, _config.Capabilities.MaxPartitions))
+        {
+            Snackbar.Add($"{sourceName} is from another panel: it has {incoming.Capabilities.MaxZones} zones and {incoming.Capabilities.MaxPartitions} partitions, this one {_config.Capabilities.MaxZones} and {_config.Capabilities.MaxPartitions}", Severity.Error);
+            return;
+        }
+
         incoming.NotFromPanel = $"This is a preview of the file {sourceName}, not the configuration of the panel";
 
         if (_config is null || _sessionId is null)

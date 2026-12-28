@@ -3,21 +3,21 @@ using DSC.TLink.ITv2.Messages;
 namespace NeoHub.Services.PanelConfiguration.Sections;
 
 /// <summary>
-/// The check before a write of a value that holds several settings (a mask, a zone map, flags). The settings the user
-/// did not touch are written back as the page showed them. That would change them on the panel when they were not read,
-/// come from a previewed file, or were changed elsewhere since (keypad, another browser tab).
+/// The check before a write. A mask, a zone map, flags and a label hold more than what the user has changed: the rest
+/// is written back as the page showed it. That would change it on the panel when it was not read, or was changed
+/// elsewhere since (keypad, another browser tab).
 /// </summary>
 internal static class PanelValueCheck
 {
-    /// <summary>Null when the panel has <paramref name="shown"/> at <paramref name="address"/>, else the refusal.</summary>
+    /// <summary>Null when the panel's value at <paramref name="address"/> is the one shown, else the refusal.</summary>
     public static async Task<SectionResult?> CheckAsync(
-        SendSectionRead read, ushort[] address, byte[] shown, string name, CancellationToken ct)
+        SendSectionRead read, ushort[] address, int minBytes, Func<byte[], bool> isShown, string name, CancellationToken ct)
     {
         var response = await read(new SectionRead { SectionAddress = address }, ct);
-        if (response?.SectionData is not { } data || data.Length < shown.Length)
-            return new SectionResult(false, $"The panel did not answer the read of {name}, so it was not changed");
+        if (response?.SectionData is not { } data || data.Length < minBytes)
+            return new SectionResult(false, $"The panel did not answer the read of {name}");
 
-        return data.AsSpan(0, shown.Length).SequenceEqual(shown)
+        return isShown(data)
             ? null
             : new SectionResult(false, $"{name} on the panel is not what NeoHub shows. Read the panel again before changing it");
     }
