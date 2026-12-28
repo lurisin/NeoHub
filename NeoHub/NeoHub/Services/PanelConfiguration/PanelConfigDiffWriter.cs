@@ -9,7 +9,7 @@ internal static class PanelConfigDiffWriter
     /// Writes each item of <paramref name="incoming"/> that differs from <paramref name="current"/>, which then holds
     /// what the panel accepted, also of an item that was refused or accepted only in part. So the page does not show a
     /// refused change as done, and another attempt, or loading a backup, finds the difference. <paramref name="read"/>
-    /// is used to check the partition mask before each change of it.
+    /// is used for the <see cref="PanelValueCheck"/> of the partition mask and the zone maps.
     /// </summary>
     public static async Task<(int Written, int Failed, string? FirstError)> WriteAsync(
         PanelConfigurationState current, PanelConfigurationState incoming,
@@ -35,9 +35,12 @@ internal static class PanelConfigDiffWriter
                 if (curBytes.AsSpan().SequenceEqual(newBytes))
                     continue;
 
-                var writeResult = (curSection, newSection) is (PartitionEnableSection cur, PartitionEnableSection wanted)
-                    ? await cur.WriteCheckedAsync(read, send, i, wanted[i], ct)
-                    : await WriteItemAsync(curSection, i, curBytes, newBytes, send, ct);
+                var writeResult = (curSection, newSection) switch
+                {
+                    (PartitionEnableSection cur, PartitionEnableSection wanted) => await cur.WriteCheckedAsync(read, send, i, cur[i], wanted[i], ct),
+                    (ZoneAssignmentSection cur, _) => await cur.WriteItemCheckedAsync(read, send, i, newBytes, ct),
+                    _ => await WriteItemAsync(curSection, i, curBytes, newBytes, send, ct),
+                };
 
                 if (writeResult.Success)
                 {
@@ -54,28 +57,20 @@ internal static class PanelConfigDiffWriter
         return (written, failed, firstError);
     }
 
+    /// <summary>For sections that send an item in one write: a refused item goes back to the old value.</summary>
     private static async Task<SectionResult> WriteItemAsync(
         IConfigSection section, int item, byte[] oldBytes, byte[] newBytes, SendSectionWrite send, CancellationToken ct)
     {
         section.ImportItem(item, newBytes);
-        var sentBytes = section.ExportItem(item);
-        int accepted = 0;
         var result = new SectionResult(false);
         try
         {
-            result = await section.WriteItemAsync(async (request, token) =>
-            {
-                var answer = await send(request, token);
-                if (answer.Success) accepted += request.SectionData.Length;
-                return answer;
-            }, item, ct);
-            return result;
+            return result = await section.WriteItemAsync(send, item, ct);
         }
         finally
         {
-            // A zone map is sent byte by byte: the panel has the accepted bytes, and still its old ones after them.
             if (!result.Success)
-                section.ImportItem(item, [.. sentBytes[..accepted], .. oldBytes[accepted..]]);
+                section.ImportItem(item, oldBytes);
         }
     }
 }

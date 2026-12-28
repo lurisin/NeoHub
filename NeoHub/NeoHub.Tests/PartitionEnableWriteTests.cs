@@ -80,7 +80,7 @@ public class PartitionEnableWriteTests
         var panel = new ProgrammingMemory(0x01);
         var section = await ReadFrom(panel);
         Task<SectionResult> Enable(PartitionEnableSection s, int partition, SendSectionRead? read = null) =>
-            s.WriteCheckedAsync(read ?? panel.Read, panel.Write, partition, Enabled, CancellationToken.None);
+            s.WriteCheckedAsync(read ?? panel.Read, panel.Write, partition, Disabled, Enabled, CancellationToken.None);
 
         Assert.True((await Enable(section, 2)).Success);
         Assert.True((await Enable(section, 3)).Success);

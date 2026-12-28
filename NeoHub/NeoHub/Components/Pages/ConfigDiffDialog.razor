@@ -1,22 +1,24 @@
 @using NeoHub.Services.PanelConfiguration
 @using NeoHub.Services.PanelConfiguration.Sections
 @inject IPanelConfigurationService ConfigService
+@inject IPanelConfigFileService ConfigFileService
 @inject ISnackbar Snackbar
+@implements IDisposable
 
 <MudDialog>
     <DialogContent>
-        @if (!Diffs.Any())
+        @if (!_diffs.Any())
         {
             <MudAlert Severity="Severity.Info">No differences found — the file matches the current configuration.</MudAlert>
         }
         else
         {
             <MudText Typo="Typo.body2" Class="mb-3">
-                <strong>@Diffs.Count</strong> change@(Diffs.Count == 1 ? "" : "s") across
-                <strong>@Diffs.Select(d => d.SectionName).Distinct().Count()</strong> section@(Diffs.Select(d => d.SectionName).Distinct().Count() == 1 ? "" : "s")
+                <strong>@_diffs.Count</strong> change@(_diffs.Count == 1 ? "" : "s") across
+                <strong>@_diffs.Select(d => d.SectionName).Distinct().Count()</strong> section@(_diffs.Select(d => d.SectionName).Distinct().Count() == 1 ? "" : "s")
             </MudText>
 
-            @foreach (var group in Diffs.GroupBy(d => d.SectionName))
+            @foreach (var group in _diffs.GroupBy(d => d.SectionName))
             {
                 <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">@group.Key (@group.Count())</MudText>
                 <MudSimpleTable Dense="true" Hover="true" Style="max-height: 400px; overflow-y: auto;">
@@ -35,9 +37,9 @@
                             <tr>
                                 <td>@diff.ItemNumber</td>
                                 <td><code>@diff.Address</code></td>
-                                <td style="color: var(--mud-palette-error);">@Truncate(diff.CurrentValue)</td>
+                                <td style="color: var(--mud-palette-error);">@diff.CurrentValue</td>
                                 <td><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /></td>
-                                <td style="color: var(--mud-palette-success);">@Truncate(diff.NewValue)</td>
+                                <td style="color: var(--mud-palette-success);">@diff.NewValue</td>
                             </tr>
                         }
                     </tbody>
@@ -51,19 +53,19 @@
         }
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton OnClick="Cancel" Disabled="_writing">Cancel</MudButton>
         <MudButton OnClick="PreviewOnly"
                    Variant="Variant.Outlined"
                    Color="Color.Info"
-                   Disabled="@(!Diffs.Any())">
+                   Disabled="@(!_diffs.Any() || _applying)">
             Preview Only
         </MudButton>
         <MudButton OnClick="ApplyAsync"
                    Variant="Variant.Filled"
                    Color="Color.Primary"
-                   Disabled="@(!Diffs.Any() || _applying)"
+                   Disabled="@(!_diffs.Any() || _applying)"
                    Loading="@_applying">
-            Write @Diffs.Count Change@(Diffs.Count == 1 ? "" : "s") to Panel
+            Write @_diffs.Count Change@(_diffs.Count == 1 ? "" : "s") to Panel
         </MudButton>
     </DialogActions>
 </MudDialog>
@@ -78,46 +80,70 @@
     [Parameter] public string SessionId { get; set; } = null!;
     [Parameter] public string InstallerCode { get; set; } = null!;
 
+    /// <summary>What the window lists, and the only changes it writes.</summary>
+    private IReadOnlyList<ConfigDiffEntry> _diffs = [];
+
     private bool _applying;
+    private bool _writing; // from here on, closing the window does not stop the write
+    private readonly CancellationTokenSource _closed = new();
     private string? _applyError;
 
-    private void Cancel() => MudDialog.Cancel();
+    protected override void OnInitialized() => _diffs = Diffs;
+
+    /// <summary>Also when the window was closed without Cancel: a write that still waits for the panel is dropped.</summary>
+    public void Dispose() => _closed.Cancel();
+
+    private void Cancel()
+    {
+        _closed.Cancel();
+        MudDialog.Cancel();
+    }
 
     /// <summary>Closes with the incoming config but does NOT write to the panel.</summary>
     private void PreviewOnly() => MudDialog.Close(DialogResult.Ok(false));
 
-    /// <summary>Writes only changed items to the panel, then closes.</summary>
+    /// <summary>Writes the listed changes to the panel, then closes.</summary>
     private async Task ApplyAsync()
     {
+        if (_applying) return;
         _applying = true;
         _applyError = null;
         StateHasChanged();
 
         try
         {
-            var result = await ConfigService.ExecuteInConfigModeAsync(
-                SessionId, InstallerCode, readWrite: true,
+            var result = await ConfigService.WriteInConfigModeAsync(
+                SessionId, CurrentConfig, InstallerCode,
                 async () =>
                 {
+                    _writing = true;
+                    await InvokeAsync(StateHasChanged);
+
+                    // An edit saved in another tab changes the configuration that this list was made from.
+                    var listed = _diffs;
+                    _diffs = ConfigFileService.Compare(CurrentConfig, IncomingConfig);
+                    if (!_diffs.SequenceEqual(listed))
+                        return new SectionResult(false, "The configuration was changed since this list was made, so nothing was written. The list is up to date now: check it before you write it");
+
                     var read = ConfigService.CreateReadDelegate(SessionId);
                     var send = ConfigService.CreateWriteDelegate(SessionId);
                     var (written, failed, firstError) = await PanelConfigDiffWriter.WriteAsync(
                         CurrentConfig, IncomingConfig, read, send, CancellationToken.None);
 
                     return failed > 0
-                        ? new SectionResult(false, $"{written} written, {failed} failed. {firstError}")
+                        ? new SectionResult(false, $"Write completed with errors: {written} written, {failed} failed. {firstError}")
                         : new SectionResult(true);
                 },
-                CancellationToken.None);
+                _closed.Token);
 
             if (result.Success)
             {
-                Snackbar.Add($"Applied {Diffs.Count} changes to panel", Severity.Success);
+                Snackbar.Add($"Applied {_diffs.Count} changes to panel", Severity.Success);
                 MudDialog.Close(DialogResult.Ok(true));
             }
             else
             {
-                _applyError = $"Write completed with errors: {result.ErrorMessage}";
+                _applyError = result.ErrorMessage;
             }
         }
         catch (Exception ex)
@@ -126,11 +152,16 @@
         }
         finally
         {
+            if (_applyError is not null)
+            {
+                // The changes that are left: what the panel accepted is held now.
+                _diffs = ConfigFileService.Compare(CurrentConfig, IncomingConfig);
+                if (_closed.IsCancellationRequested)
+                    Snackbar.Add($"Load from file: {_applyError}", Severity.Error, o => o.RequireInteraction = true);
+            }
             _applying = false;
+            _writing = false;
             StateHasChanged();
         }
     }
-
-    private static string Truncate(string value, int max = 60)
-        => value.Length <= max ? value : value[..(max - 1)] + "…";
 }

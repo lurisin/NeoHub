@@ -2,10 +2,11 @@
 @using NeoHub.Services.PanelConfiguration.Sections
 @inject IPanelConfigurationService ConfigService
 @inject ISnackbar Snackbar
+@implements IDisposable
 
 <MudDialog>
     <DialogContent>
-        <MudStack Spacing="4">
+        <MudStack Spacing="4" inert="@_saving">
             @* ── LCD Label Preview ── *@
             <MudText Typo="Typo.subtitle2">Partition Label</MudText>
             <div class="lcd-display">
@@ -48,7 +49,7 @@
         </MudStack>
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton OnClick="Cancel" Disabled="_writing">Cancel</MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_saving">
             @if (_saving) { <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" /> }
             Save
@@ -99,6 +100,11 @@
     private PartitionEnable _enabled;
     private bool[] _assignedZones = [];
     private bool _saving;
+    private bool _writing; // from here on, closing the window does not stop the save
+    private readonly CancellationTokenSource _closed = new();
+
+    /// <summary>Also when the window was closed without Cancel: a save that still waits for the panel is dropped.</summary>
+    public void Dispose() => _closed.Cancel();
 
     // Original values for dirty checking
     private string _origLabel = "";
@@ -134,40 +140,46 @@
 
     private async Task SaveAsync()
     {
+        if (_saving) return;
         _saving = true;
         StateHasChanged();
 
+        // The values as they were when Save was pressed.
+        var (label, enabled, assignedZones) = (_label, _enabled, _assignedZones.ToArray());
+
         try
         {
-            var result = await ConfigService.ExecuteInConfigModeAsync(
-                SessionId, InstallerCode, readWrite: true, async () =>
+            var result = await ConfigService.WriteInConfigModeAsync(
+                SessionId, Config, InstallerCode, async () =>
                 {
+                    _writing = true;
+                    await InvokeAsync(StateHasChanged);
                     var errors = new List<string>();
+                    var read = ConfigService.CreateReadDelegate(SessionId);
                     var send = ConfigService.CreateWriteDelegate(SessionId);
 
-                    if (_label != _origLabel)
+                    if (label != _origLabel)
                     {
-                        var r = await Config.PartitionLabels.WriteAsync(send, PartitionNumber, _label, CancellationToken.None);
+                        var r = await Config.PartitionLabels.WriteAsync(send, PartitionNumber, label, CancellationToken.None);
                         if (!r.Success) errors.Add($"Label: {r.ErrorMessage}");
                     }
 
-                    if (_enabled != _origEnabled)
+                    if (enabled != _origEnabled)
                     {
-                        var read = ConfigService.CreateReadDelegate(SessionId);
-                        var r = await Config.PartitionEnables.WriteCheckedAsync(read, send, PartitionNumber, _enabled, CancellationToken.None);
+                        var r = await Config.PartitionEnables.WriteCheckedAsync(read, send, PartitionNumber, _origEnabled, enabled, CancellationToken.None);
                         if (!r.Success) errors.Add($"Enable: {r.ErrorMessage}");
                     }
 
-                    if (!_assignedZones.SequenceEqual(_origAssignedZones))
+                    if (!assignedZones.SequenceEqual(_origAssignedZones))
                     {
-                        var r = await Config.ZoneAssignments.WriteAsync(send, PartitionNumber, _assignedZones, CancellationToken.None);
+                        var r = await Config.ZoneAssignments.WriteCheckedAsync(read, send, PartitionNumber, _origAssignedZones, assignedZones, CancellationToken.None);
                         if (!r.Success) errors.Add($"Zone assignments: {r.ErrorMessage}");
                     }
 
                     return errors.Count > 0
                         ? new SectionResult(false, string.Join("; ", errors))
                         : new SectionResult(true);
-                }, CancellationToken.None);
+                }, _closed.Token);
 
             if (result.Success)
             {
@@ -176,19 +188,28 @@
             }
             else
             {
-                Snackbar.Add($"Save failed: {result.ErrorMessage}", Severity.Error);
+                Snackbar.Add($"Partition {PartitionNumber}: save failed: {result.ErrorMessage}", Severity.Error, o => o.RequireInteraction = true);
+                // Part of it may be on the panel, or the panel has other values than this window showed. Another Save
+                // from here would start from the wrong values, so the window closes and the page shows what is held.
+                if (_writing) MudDialog.Close(DialogResult.Ok(true));
             }
         }
         catch (Exception ex)
         {
             Snackbar.Add($"Error: {ex.Message}", Severity.Error);
+            if (_writing) MudDialog.Close(DialogResult.Ok(true));
         }
         finally
         {
             _saving = false;
+            _writing = false;
             StateHasChanged();
         }
     }
 
-    private void Cancel() => MudDialog.Cancel();
+    private void Cancel()
+    {
+        _closed.Cancel();
+        MudDialog.Cancel();
+    }
 }

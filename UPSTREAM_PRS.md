@@ -102,6 +102,7 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `Do not enable partitions from an old file, and refuse one without a section` | No draft yet. Upstream `master` (e1c6eb4) has both problems: a file saved before PR #68 loads with unused partitions enabled, and a file without the zone map loads as an empty one |
 | `Do not lose a refused write, and check the partition mask before changing it` | No draft yet. Upstream `master` (e1c6eb4) has the same write path |
 | `UPSTREAM_PRS.md: list the zone map and partition mask commits` | Fork only, never submit |
+| `Change panel settings only from the values the panel still has` | No draft yet. Upstream `master` (e1c6eb4) has the same pages and write path |
 
 Section C is the research record for fire / auxiliary / panic activation (`ModuleControl_Activate_FAP`, 0x0908). It is now implemented, gated and experimental, as section H.
 Section D is a separate draft PR (command results, panel response codes, an 8 s bound on the panel's answer, partition ready state). It builds on section A.

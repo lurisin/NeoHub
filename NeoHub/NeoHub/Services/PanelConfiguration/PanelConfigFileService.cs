@@ -89,6 +89,14 @@ public class PanelConfigFileService : IPanelConfigFileService
 
     public byte[] ExportToBytes(PanelConfigurationState config)
     {
+        if (config.NotFromPanel is { } reason)
+            throw new InvalidOperationException($"{reason}. Read the panel again first");
+
+        // The file could not show that these values are missing, and writing it to the panel would erase them there.
+        if (config.UnreadSections.Count > 0)
+            throw new InvalidOperationException(
+                $"The panel did not answer the read of {string.Join(", ", config.UnreadSections)}. Read the panel again first");
+
         var file = new PanelConfigFile
         {
             Capabilities = config.Capabilities,

@@ -12,6 +12,10 @@ public interface IConfigSection
     string DisplayName { get; }
     bool IsSupported { get; }
     int MaxItems { get; }
+
+    /// <summary>Fewest bytes the panel answers for each item of a read.</summary>
+    int MinBytesPerItem { get; }
+
     string FormatAddress(int item);
     string FormatItemValue(int item);
     Task ReadAllAsync(SendSectionRead send, CancellationToken ct);
@@ -46,6 +50,8 @@ public abstract class SectionGroup<T> : IConfigSection
     /// Multi-element sections should override with <c>Capabilities.MaxZones</c> etc.
     /// </summary>
     public virtual int MaxItems => 1;
+
+    public virtual int MinBytesPerItem => 1;
 
     /// <summary>Whether this section is supported by the connected panel.</summary>
     public virtual bool IsSupported => true;
@@ -145,6 +151,15 @@ public abstract class SectionGroup<T> : IConfigSection
 
         return result;
     }
+
+    /// <summary>
+    /// <see cref="WriteAsync"/> for a value with several settings in it, after the check that the panel has the value
+    /// the user started from, <paramref name="shown"/> (see <see cref="PanelValueCheck"/>).
+    /// </summary>
+    public virtual async Task<SectionResult> WriteCheckedAsync(
+        SendSectionRead read, SendSectionWrite send, int item, T shown, T value, CancellationToken ct)
+        => await PanelValueCheck.CheckAsync(read, GetItemAddress(item), SerializeAll([shown]), $"{DisplayName} {FormatAddress(item)}", ct)
+            ?? await WriteAsync(send, item, value, ct);
 
     /// <summary>Exports all values as a raw byte buffer for file save.</summary>
     public byte[] Export() => SerializeAll(_values);

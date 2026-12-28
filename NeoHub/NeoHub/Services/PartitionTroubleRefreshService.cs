@@ -524,8 +524,8 @@ namespace NeoHub.Services
 
         /// <summary>
         /// Logs at Information when reads start and stop being skipped because the panel reports programming mode
-        /// (SessionState.IsInProgrammingMode, from the lead-in and lead-out notifications). The flag also covers
-        /// installer writes from the web UI, which do not hold ConfigLock; logging the pause makes a flag that never
+        /// (SessionState.IsInProgrammingMode, from the lead-in and lead-out notifications). Programming from
+        /// the web UI holds ConfigLock too; the flag also covers the keypad. Logging the pause makes a flag that never
         /// clears (a missed lead-out) visible instead of silently stopping the refresh.
         /// </summary>
         private void ReportProgrammingPause(SessionWorker worker, bool pausedNow)

@@ -52,11 +52,17 @@ internal sealed class FakePanel
     /// <summary>While set, ModuleZoneStatus requests (the last step of the connect pull) wait for it.</summary>
     public TaskCompletionSource? HoldZoneStatus { get; set; }
 
+    /// <summary>When set, asked first for the answer to a message; null leaves the message to this panel.</summary>
+    public Func<IMessageData, CancellationToken, Task<IMessageData?>>? Answer { get; set; }
+
     public ConcurrentQueue<IMessageData> Received { get; } = new();
 
     public async Task<Result<IMessageData>> HandleAsync(IMessageData message, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested(); // like a real session, which sends nothing then
         Received.Enqueue(message);
+        if (Answer is not null && await Answer(message, ct) is { } answer)
+            return Ok(answer);
         if (message is CommandRequestMessage request)
         {
             return request.Request switch

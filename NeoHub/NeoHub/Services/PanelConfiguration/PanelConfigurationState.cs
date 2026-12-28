@@ -24,6 +24,19 @@ public class PanelConfigurationState
 
     public DateTime? LastReadAt { get; set; }
 
+    /// <summary>
+    /// Sections with values the panel did not answer. Those values are held as zero or blank, which is not what the
+    /// panel has, so the page says so and the configuration is not saved to a file.
+    /// </summary>
+    public List<string> UnreadSections { get; } = [];
+
+    /// <summary>
+    /// Set, with the reason, when the values here are not the panel's or may not be: a previewed file, or a write that
+    /// the panel did not confirm. Nothing is written from them and they are not saved to a file; reading the panel
+    /// replaces this object.
+    /// </summary>
+    public string? NotFromPanel { get; set; }
+
     public PanelConfigurationState(PanelCapabilities capabilities)
     {
         Capabilities = capabilities;

@@ -9,6 +9,7 @@ public class ZoneAttributeSection(PanelCapabilities capabilities)
 {
     public override string DisplayName => "Zone Attributes";
     public override int MaxItems => Capabilities.MaxZones;
+    public override int MinBytesPerItem => 2;
 
     protected override ushort[] GetItemAddress(int item) => [2, (ushort)item];
 

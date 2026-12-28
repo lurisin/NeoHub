@@ -25,7 +25,7 @@ internal sealed class ProgrammingMemory
     };
 
     public byte Mask { get => _memory[0]; set => _memory[0] = value; }
-    public byte[] ZoneMaps => _memory[1..];
+    public byte[] ZoneMaps { get => _memory[1..]; set => value.CopyTo(_memory, 1); }
 
     /// <summary>Every write the panel got, as "section,subsection=byte", also the refused ones.</summary>
     public List<string> Writes { get; } = new();
@@ -33,10 +33,13 @@ internal sealed class ProgrammingMemory
     /// <summary>Refuses the writes it returns true for.</summary>
     public Func<SectionWrite, bool> Refuse { get; set; } = _ => false;
 
+    /// <summary>Does not answer the reads it returns true for.</summary>
+    public Func<SectionRead, bool> Unanswered { get; set; } = _ => false;
+
     public Task<SectionReadResponse?> Read(SectionRead request, CancellationToken ct)
     {
         var sent = new SectionRead { MessageBytes = request.MessageBytes };
-        if (sent.SectionAddress[0] is < 200 or > 204)
+        if (sent.SectionAddress[0] is < 200 or > 204 || Unanswered(sent))
             return Task.FromResult<SectionReadResponse?>(null);
         var answer = new SectionReadResponse
         {

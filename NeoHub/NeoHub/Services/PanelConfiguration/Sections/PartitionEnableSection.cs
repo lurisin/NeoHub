@@ -44,23 +44,14 @@ public class PartitionEnableSection(PanelCapabilities capabilities)
         => ReadAllAsync(send, ct);
 
     /// <summary>
-    /// <see cref="WriteAsync"/>, after the mask was read again and is still the one held here. A write sends the whole
-    /// byte, so when a partition was changed elsewhere since the last read (keypad, another browser tab), it would
-    /// change that partition back.
+    /// Checks the whole mask byte, not only <paramref name="shown"/>: a write sends the bits of the other partitions too.
     /// </summary>
-    public async Task<SectionResult> WriteCheckedAsync(
-        SendSectionRead read, SendSectionWrite send, int item, PartitionEnable value, CancellationToken ct)
-    {
-        if (_mask is not byte mask) return MaskNotRead;
-
-        var response = await read(new SectionRead { SectionAddress = MaskAddress }, ct);
-        if (response?.SectionData is not { Length: > 0 } data)
-            return new SectionResult(false, "The panel did not answer the read of Partition Enable [200], so it was not changed");
-
-        return data[0] == mask
-            ? await WriteAsync(send, item, value, ct)
-            : new SectionResult(false, "Partition Enable [200] was changed since it was read. Read the panel again before changing it");
-    }
+    public override async Task<SectionResult> WriteCheckedAsync(
+        SendSectionRead read, SendSectionWrite send, int item, PartitionEnable shown, PartitionEnable value, CancellationToken ct)
+        => _mask is byte mask
+            ? await PanelValueCheck.CheckAsync(read, MaskAddress, [mask], "Partition Enable [200]", ct)
+                ?? await WriteAsync(send, item, value, ct)
+            : MaskNotRead;
 
     /// <summary>
     /// Read-modify-write of the mask: only this partition's bit changes, so bits for

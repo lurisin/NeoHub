@@ -1,3 +1,4 @@
+using DSC.TLink.ITv2.Messages;
 using NeoHub.Services.PanelConfiguration;
 using NeoHub.Services.PanelConfiguration.Sections;
 using NeoHub.Tests.Infrastructure;
@@ -169,7 +170,7 @@ public class PanelConfigDiffWriterTests
         {
             var (written, failed, error) = await Apply(current, incoming, panel);
             Assert.Equal((0, 1), (written, failed));
-            Assert.Contains("was changed since it was read", error);
+            Assert.Contains("is not what NeoHub shows", error);
         }
 
         Assert.Empty(panel.Writes);
@@ -177,5 +178,50 @@ public class PanelConfigDiffWriterTests
 
         Assert.Equal((2, 0, null), await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
         Assert.Equal(file, panel.Mask);
+    }
+
+    /// <summary>
+    /// The zone map on the panel is not the one the file was compared with: a byte that was not read, or zone 22 added
+    /// at the keypad since. The user has confirmed another change than the one that would be made.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_zone_map_that_differs_from_the_one_compared_is_not_written(bool unread)
+    {
+        var panel = new ProgrammingMemory(0x01, PanelMap) { Unanswered = r => unread && r.SectionAddress is [201, 2] };
+        var current = await panel.ReadConfigurationAsync();
+        panel.Unanswered = _ => false;
+        if (!unread)
+            panel.ZoneMaps = new byte[] { 0xFF, 0xFF, 0x3F, 0x03 };
+        var incoming = await new ProgrammingMemory(0x01, 0xFF, 0xFF, 0x17, 0x03).ReadConfigurationAsync();
+
+        var (written, failed, error) = await Apply(current, incoming, panel);
+
+        Assert.Equal((0, 1), (written, failed));
+        Assert.Contains("Zone Assignment [201] on the panel is not what NeoHub shows", error);
+        Assert.Empty(panel.Writes);
+
+        Assert.Equal((1, 0, null), await Apply(await panel.ReadConfigurationAsync(), incoming, panel));
+        Assert.Equal(new byte[] { 0xFF, 0xFF, 0x17, 0x03 }, panel.ZoneMaps[..4]);
+    }
+
+    /// <summary>A file of a panel with 16 zones: zones 17 to 32 of this panel stay as they are.</summary>
+    [Fact]
+    public async Task A_file_with_fewer_zones_leaves_the_other_zones_alone()
+    {
+        var panel = new ProgrammingMemory(0x01, PanelMap);
+        var small = new PanelConfigurationState(new PanelCapabilities
+        {
+            MaxZones = 16, MaxPartitions = 1, MaxUsers = 0, MaxFOBs = 0, MaxProxTags = 0, MaxOutputs = 0,
+        });
+        foreach (var section in small.AllSections)
+            await section.ReadAllAsync((_, _) => Task.FromResult<SectionReadResponse?>(null), CancellationToken.None);
+        small.PartitionEnables.Import(new byte[] { 1 });
+        small.ZoneAssignments.Import(new byte[] { 0x0F, 0xFF });
+
+        Assert.Equal((1, 0, null), await Apply(await panel.ReadConfigurationAsync(), small, panel));
+
+        Assert.Equal(new byte[] { 0x0F, 0xFF, 0x1F, 0x03 }, panel.ZoneMaps[..4]);
     }
 }

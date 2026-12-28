@@ -116,6 +116,21 @@
             </MudStack>
         </MudPaper>
 
+        @if (_config.NotFromPanel is { } reason)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                @reason. Press Read Panel before you change or save anything.
+            </MudAlert>
+        }
+
+        @if (_config.UnreadSections.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                The panel did not answer the read of @string.Join(", ", _config.UnreadSections). The values shown for it
+                may be wrong, and the configuration cannot be saved to a file. Press Read Panel to read it again.
+            </MudAlert>
+        }
+
         @* ── Tabs ── *@
         <MudTabs Elevation="1" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pa-4">
             @* ══ ZONES TAB ══ *@
@@ -613,6 +628,8 @@
 
     private async Task ShowDiffDialogAsync(PanelConfigurationState incoming, string sourceName)
     {
+        incoming.NotFromPanel = $"This is a preview of the file {sourceName}, not the configuration of the panel";
+
         if (_config is null || _sessionId is null)
         {
             // No current config to diff against — just apply directly

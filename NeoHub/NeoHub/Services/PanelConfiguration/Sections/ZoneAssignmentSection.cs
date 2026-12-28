@@ -18,6 +18,7 @@ public class ZoneAssignmentSection : IConfigSection
     public string DisplayName => "Zone Assignment";
     public bool IsSupported => true;
     public int MaxItems => _capabilities.MaxPartitions;
+    public int MinBytesPerItem => 1; // read byte by byte
 
     /// <summary>
     /// Raw assignment matrix. _assignments[partitionIndex, zoneIndex] where both are 0-indexed.
@@ -128,14 +129,47 @@ public class ZoneAssignmentSection : IConfigSection
                 return result;
 
             // Byte by byte: when a later one is refused, the panel already has this one.
-            for (int z = byteIdx * 8; z < Math.Min(byteIdx * 8 + 8, Math.Min(zones.Length, maxZones)); z++)
+            for (int z = byteIdx * 8; z < Math.Min(byteIdx * 8 + 8, maxZones); z++)
             {
                 if (partIndex < _assignments.GetLength(0) && z < _assignments.GetLength(1))
-                    _assignments[partIndex, z] = zones[z];
+                    _assignments[partIndex, z] = (data[byteIdx] & ZoneBitMask(z % 8)) != 0;
             }
         }
 
         return new(true);
+    }
+
+    /// <summary>
+    /// <see cref="WriteAsync"/>, after the check that the panel has the map the user started from,
+    /// <paramref name="shown"/> (see <see cref="PanelValueCheck"/>): a write sends the whole map of the partition.
+    /// </summary>
+    public async Task<SectionResult> WriteCheckedAsync(
+        SendSectionRead read, SendSectionWrite send, int partition, bool[] shown, bool[] zones, CancellationToken ct)
+    {
+        var shownBytes = EncodeZones(shown, _capabilities.MaxZones);
+        for (int byteIdx = 0; byteIdx < shownBytes.Length; byteIdx++)
+        {
+            ushort[] address = [(ushort)(200 + partition), (ushort)(1 + byteIdx)];
+            var refusal = await PanelValueCheck.CheckAsync(read, address, [shownBytes[byteIdx]], $"{DisplayName} {FormatAddress(partition)}", ct);
+            if (refusal is not null)
+                return refusal;
+        }
+
+        return await WriteAsync(send, partition, zones, ct);
+    }
+
+    /// <summary>
+    /// Changes a partition from the map held here to a bitmap from a file, with the same check. Zones the bitmap does
+    /// not reach stay as they are.
+    /// </summary>
+    public Task<SectionResult> WriteItemCheckedAsync(
+        SendSectionRead read, SendSectionWrite send, int item, byte[] data, CancellationToken ct)
+    {
+        var current = new bool[_capabilities.MaxZones];
+        for (int z = 0; z < current.Length; z++)
+            current[z] = _assignments[item - 1, z];
+        var zones = current.Select((on, z) => z / 8 < data.Length ? (data[z / 8] & ZoneBitMask(z % 8)) != 0 : on).ToArray();
+        return WriteCheckedAsync(read, send, item, current, zones, ct);
     }
 
     /// <summary>Exports all assignment data as a contiguous bitmap buffer (partition-major).</summary>

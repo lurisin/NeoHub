@@ -45,6 +45,17 @@ public interface IPanelConfigurationService
         Func<Task<SectionResult>> operation, CancellationToken ct);
 
     /// <summary>
+    /// Runs writes that start from <paramref name="config"/> in config mode, while holding the config lock, so that no
+    /// read or other write runs in between. Refused when <paramref name="config"/> is no longer the session's
+    /// configuration (the page would not show what was written) or is not the panel's
+    /// (<see cref="PanelConfigurationState.NotFromPanel"/>). <paramref name="ct"/> only stops an
+    /// operation that has not started yet. A command that the panel does not answer ends the operation.
+    /// </summary>
+    Task<SectionResult> WriteInConfigModeAsync(
+        string sessionId, PanelConfigurationState config, string installerCode,
+        Func<Task<SectionResult>> operation, CancellationToken ct);
+
+    /// <summary>
     /// Creates a <see cref="SendSectionRead"/> delegate bound to the specified session.
     /// Must be called within an active config mode session.
     /// </summary>
