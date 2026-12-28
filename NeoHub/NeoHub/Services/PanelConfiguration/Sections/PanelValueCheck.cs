@@ -19,6 +19,9 @@ internal static class PanelValueCheck
 
         return isShown(data)
             ? null
-            : new SectionResult(false, $"{name} on the panel is not what NeoHub shows. Read the panel again before changing it");
+            : Changed(name);
     }
+
+    public static SectionResult Changed(string name) =>
+        new(false, $"{name} on the panel is not what NeoHub shows. Read the panel again before changing it");
 }

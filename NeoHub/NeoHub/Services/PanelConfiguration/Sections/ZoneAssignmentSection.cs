@@ -172,6 +172,10 @@ public class ZoneAssignmentSection : IConfigSection
         return zones;
     }
 
+    /// <summary>The zones (1-indexed) that are on only one of two maps.</summary>
+    public static IEnumerable<int> Differences(bool[] a, bool[] b) =>
+        Enumerable.Range(1, a.Length).Where(zone => a[zone - 1] != b[zone - 1]);
+
     /// <summary>The zones of a partition with a bitmap from a file put over them. Zones it does not reach stay as they are.</summary>
     public bool[] Merge(int partition, byte[] bitmap) =>
         GetZones(partition).Select((on, z) => z / 8 < bitmap.Length ? (bitmap[z / 8] & ZoneBitMask(z % 8)) != 0 : on).ToArray();

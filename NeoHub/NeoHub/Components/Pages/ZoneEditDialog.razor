@@ -176,6 +176,7 @@
     private ZoneAttributes _origAttributes = new(default, default);
     private ZoneEventReportingAttributes _origEventReporting;
     private bool[] _origPartitionAssigned = [];
+    private ShownPartitions _shownPartitions = null!;
 
     private string CombinedLabel => (_line1.PadRight(14) + _line2.PadRight(14)).TrimEnd();
 
@@ -222,6 +223,7 @@
         _origAttributes = _attributes;
         _origEventReporting = _eventReporting;
         _origPartitionAssigned = _partitionAssigned.ToArray();
+        _shownPartitions = new(Config);
     }
 
     private void OnLine1Input(ChangeEventArgs e) => _line1 = Truncate(e.Value?.ToString(), 14);
@@ -286,18 +288,14 @@
 
                     if (!partitionAssigned.SequenceEqual(_origPartitionAssigned))
                     {
-                        // The partitions that get the zone come first: see PanelSave. The others are checked too, and
-                        // whether they are enabled: the zone may no longer be on the one that the user leaves it on.
-                        foreach (int p in Enumerable.Range(0, partitionAssigned.Length).OrderByDescending(p => partitionAssigned[p]))
+                        // The partitions that get the zone come first: see PanelSave.
+                        var changed = Enumerable.Range(0, partitionAssigned.Length)
+                            .Where(p => partitionAssigned[p] != _origPartitionAssigned[p])
+                            .OrderByDescending(p => partitionAssigned[p]).ToList();
+                        foreach (int p in changed)
                         {
                             var shown = Config.ZoneAssignments.GetZones(p + 1);
                             shown[ZoneNumber - 1] = _origPartitionAssigned[p];
-                            if (partitionAssigned[p] == _origPartitionAssigned[p])
-                            {
-                                save.AddCheck($"Partition {p + 1}", () => Config.ZoneAssignments.CheckAsync(read, p + 1, shown, ct, [ZoneNumber]));
-                                continue;
-                            }
-
                             var zones = shown.ToArray();
                             zones[ZoneNumber - 1] = partitionAssigned[p];
                             save.Add(partitionAssigned[p] ? $"Add to partition {p + 1}" : $"Take off partition {p + 1}",
@@ -305,7 +303,7 @@
                                 () => Config.ZoneAssignments.WriteAsync(send, p + 1, zones, ct), chained: true);
                         }
 
-                        save.AddCheck("Partitions", () => Config.PartitionEnables.CheckItemAsync(read, 1, ct));
+                        _shownPartitions.AddChecks(save, read, [ZoneNumber], changed.Select(p => p + 1), ct);
                     }
 
                     return await save.RunAsync();

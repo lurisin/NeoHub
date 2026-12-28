@@ -65,8 +65,7 @@ internal static class PanelConfigDiffWriter
 
     /// <summary>
     /// Adds zones everywhere before it takes any off, so that a zone that moves is always on a partition. A map that
-    /// both gains and loses zones is therefore written twice. When zones are taken off, the other partitions and the
-    /// partition mask are checked too: such a zone must still be on the partition it has left, and that one enabled.
+    /// both gains and loses zones is therefore written twice.
     /// </summary>
     private static void AddZoneMaps(
         PanelSave save, PanelConfigurationState current, ZoneAssignmentSection maps, List<(int Partition, bool[] Zones)> changed,
@@ -84,12 +83,11 @@ internal static class PanelConfigDiffWriter
             if (loss) losses.Add((partition, zones, gain ? $"{name} (zones taken off)" : name));
         }
 
-        var takenOff = losses.SelectMany(l => maps.GetZones(l.Partition).Select((on, z) => on && !l.Zones[z] ? z + 1 : 0))
-            .Where(zone => zone > 0).ToList();
-        foreach (int other in Enumerable.Range(1, maps.MaxItems).Except(changed.Select(c => c.Partition)))
-            save.AddCheck($"{maps.DisplayName} {other}", () => maps.CheckAsync(read, other, maps.GetZones(other), ct, takenOff));
-        if (takenOff.Count > 0)
-            save.AddCheck("Partitions", () => current.PartitionEnables.CheckItemAsync(read, 1, ct));
+        if (changed.Count > 0)
+        {
+            var zonesChanged = changed.SelectMany(c => ZoneAssignmentSection.Differences(maps.GetZones(c.Partition), c.Zones)).Distinct().ToList();
+            new ShownPartitions(current).AddChecks(save, read, zonesChanged, changed.Select(c => c.Partition), ct);
+        }
 
         var isChecked = new HashSet<int>();
         foreach (var (partition, zones, name) in gains.Concat(losses))

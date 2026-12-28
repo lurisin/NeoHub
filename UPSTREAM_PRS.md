@@ -105,6 +105,7 @@ This fork is upstream `master` (61a1a0e) plus these commits, in this order:
 | `Change panel settings only from the values the panel still has` | No draft yet. Upstream `master` (e1c6eb4) has the same pages and write path |
 | `Check a whole save before its first write, and add zones before taking them off` | No draft yet; belongs to the commit above |
 | `Check the partitions a zone stays on, and show a failed save without a connection` | No draft yet; belongs to the commit above |
+| `Make the same partition checks in the partition window as in the zone window` | No draft yet; belongs to the commit above |
 
 Section C is the research record for fire / auxiliary / panic activation (`ModuleControl_Activate_FAP`, 0x0908). It is now implemented, gated and experimental, as section H.
 Section D is a separate draft PR (command results, panel response codes, an 8 s bound on the panel's answer, partition ready state). It builds on section A.

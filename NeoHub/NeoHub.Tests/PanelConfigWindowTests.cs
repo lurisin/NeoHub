@@ -161,27 +161,46 @@ public class PanelConfigWindowTests
     }
 
     /// <summary>
-    /// The window shows zone 5 on partitions 1 and 2 and the user takes it off 1. Meanwhile it was taken off 2, in
-    /// another tab or at the keypad: it would be left on no partition, with "Zone 5 saved".
+    /// The page shows zone 5 on partitions 1 and 2 and the user takes it off 1, in its own window or in that of the
+    /// partition. Meanwhile it was taken off 2, or partition 2 was disabled, in another tab or at the keypad: it would
+    /// be left on no partition, or only on a disabled one, with "saved".
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_zone_is_not_taken_off_when_it_is_no_longer_on_the_partition_it_should_stay_on(bool keypad)
+    [MemberData(nameof(ChangedElsewhere))]
+    public async Task A_zone_is_not_taken_off_when_the_partition_it_should_stay_on_has_changed(bool partitionWindow, bool keypad, bool disabled)
     {
         await using var windows = await ConfigWindows.StartAsync();
-        await SaveAsync(windows, 5, w => SetPartition(w, 2, true));
-        var window = await windows.OpenZoneAsync(5);
-        if (keypad) windows.Memory.ZoneMaps = Map.Concat(new byte[12]).ToArray();
-        else await SaveAsync(windows, 5, w => SetPartition(w, 2, false));
+        windows.Memory.Mask = 0x03;
+        windows.Memory.ZoneMaps = Map.Concat(new byte[] { 0x10 }).ToArray();
+        await windows.ReadPanelAsync();
+        var window = partitionWindow ? await windows.OpenPartitionAsync(1) : await windows.OpenZoneAsync(5);
+        if (keypad && disabled) windows.Memory.Mask = 0x01;
+        else if (keypad) windows.Memory.ZoneMaps = Map.Concat(new byte[1]).ToArray();
+        else
+        {
+            var other = await windows.OpenPartitionAsync(2);
+            if (disabled) other.Set("_enabled", PartitionEnable.Disabled);
+            else other.Get<bool[]>("_assignedZones")[4] = false;
+            await other.SaveAsync();
+            Assert.Equal("", other.Failure);
+        }
         windows.Writes.Clear();
 
-        SetPartition(window, 1, false);
+        if (partitionWindow) window.Get<bool[]>("_assignedZones")[4] = false;
+        else SetPartition(window, 1, false);
         await window.SaveAsync();
 
-        Assert.Contains("Nothing was written. Partition 2: Zone Assignment [202] on the panel is not what NeoHub shows", window.Failure);
+        Assert.Contains("Nothing was written. Partition" + (disabled
+            ? "s: Partition Enable [200] on the panel is not what NeoHub shows"
+            : " 2: Zone Assignment [202] on the panel is not what NeoHub shows"), window.Failure);
         Assert.Empty(windows.Writes);
     }
+
+    public static IEnumerable<object[]> ChangedElsewhere =>
+        from partitionWindow in new[] { false, true }
+        from keypad in new[] { false, true }
+        from disabled in new[] { false, true }
+        select new object[] { partitionWindow, keypad, disabled };
 
     /// <summary>The page shows partition 2 as enabled, but it was disabled at the keypad since.</summary>
     [Fact]
@@ -196,6 +215,22 @@ public class PanelConfigWindowTests
 
         Assert.Contains("Nothing was written. Partitions: Partition Enable [200] on the panel is not what NeoHub shows", failure);
         Assert.Empty(windows.Writes);
+    }
+
+    /// <summary>Two windows are open for different zones of the same partitions. Neither stands in the way of the other.</summary>
+    [Fact]
+    public async Task Another_window_may_change_other_zones_meanwhile()
+    {
+        await using var windows = await ConfigWindows.StartAsync();
+        var window = await windows.OpenZoneAsync(5);
+        await SaveAsync(windows, 6, w => { SetPartition(w, 1, false); SetPartition(w, 2, true); });
+
+        SetPartition(window, 1, false);
+        SetPartition(window, 3, true);
+        await window.SaveAsync();
+
+        Assert.Equal("", window.Failure);
+        Assert.Equal(new byte[] { 0xCF, 0x20, 0x10 }, new[] { windows.Memory.ZoneMaps[0], windows.Memory.ZoneMaps[4], windows.Memory.ZoneMaps[8] });
     }
 
     /// <summary>Another tab has moved zone 5 from partition 1 to 2. Moved to partition 3 from the old window, it would be on 2 and 3.</summary>

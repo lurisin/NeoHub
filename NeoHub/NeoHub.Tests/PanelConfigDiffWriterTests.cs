@@ -222,7 +222,7 @@ public class PanelConfigDiffWriterTests
         var incoming = await new ProgrammingMemory(0x03, 0xEF, 0, 0, 0, 0x10).ReadConfigurationAsync();
         panel.ZoneMaps = new byte[] { 0xFF, 0, 0, 0, 0 };
 
-        Assert.StartsWith("Nothing was written. Zone Assignment 2: ", (await Apply(current, incoming, panel)).ErrorMessage);
+        Assert.StartsWith("Nothing was written. Partition 2: Zone Assignment [202]", (await Apply(current, incoming, panel)).ErrorMessage);
         Assert.Empty(panel.Writes);
 
         panel.ZoneMaps = new byte[] { 0xFF, 0, 0, 0, 0x10 };

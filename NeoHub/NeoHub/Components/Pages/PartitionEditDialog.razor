@@ -115,6 +115,7 @@
     private string _origLabel = "";
     private PartitionEnable _origEnabled;
     private bool[] _origAssignedZones = [];
+    private ShownPartitions _shownPartitions = null!;
 
     private string Line1 => (_label.Length >= 14 ? _label[..14] : _label.PadRight(14)).Replace(' ', '\u00A0');
     private string Line2 => (_label.Length > 14 ? _label[14..Math.Min(28, _label.Length)] : "").PadRight(14).Replace(' ', '\u00A0');
@@ -141,6 +142,7 @@
         _origLabel = _label;
         _origEnabled = _enabled;
         _origAssignedZones = _assignedZones.ToArray();
+        _shownPartitions = new(Config);
     }
 
     private async Task SaveAsync()
@@ -179,9 +181,13 @@
                     if (enabled != _origEnabled && enabled == PartitionEnable.Enabled) AddStatus();
 
                     if (!assignedZones.SequenceEqual(_origAssignedZones))
+                    {
                         save.Add("Assigned zones",
                             () => Config.ZoneAssignments.CheckAsync(read, PartitionNumber, _origAssignedZones, ct),
                             () => Config.ZoneAssignments.WriteAsync(send, PartitionNumber, assignedZones, ct), chained: true);
+                        var zones = ZoneAssignmentSection.Differences(_origAssignedZones, assignedZones).ToList();
+                        _shownPartitions.AddChecks(save, read, zones, [PartitionNumber], ct);
+                    }
 
                     if (enabled != _origEnabled && enabled != PartitionEnable.Enabled) AddStatus();
 
